@@ -1,22 +1,25 @@
 # Next steps
 
-**Proposed November 20, 2026.** Can the self-built x86-64 helper emit
-`pointer_constants.ll` within the normal 120-second deadline by skipping a
-search for a stack allocation that the function does not contain?
+**Proposed November 20, 2026.** Test whether an unchanged G3 helper
+reproduces the `pointer_constants.ll` slowdown and whether skipping a
+lookup on functions with zero stack allocations brings each affected
+command under its 120-second deadline.
 
-- **Baseline.** G2 took 209.2 seconds, G1 took 19.1 seconds and an LLVM-built
-  copy of the same helper source took 1.42 seconds. All three emitted the
-  same object. [Profile and input](plans/2026-11-20-x86_64-pointer-constants-compile-time.md#what-the-profile-shows)
-- **Experiment.** The Implementer will record during frame planning whether a
-  function could contain the two-float allocation. Skip the lookup only when
-  its absence is established. Compare the whole module and its 16 body/probe
-  pairs. [Experiment and controls](plans/2026-11-20-x86_64-pointer-constants-compile-time.md#experiment-and-decision)
-- **Decision.** The Reviewer checks that G2 repeatedly finishes direct emission
-  in under 120 seconds. Direct and ReleaseFast emission must each preserve
-  the baseline object and selection-owner manifest, and all 10,240 native
-  observations must match the reference. If those checks pass, measure cold
-  ReleaseFast builds of `z_llvm` and then Zig. Otherwise record the first
-  correctness difference or remaining hotspot. [Full plan](plans/2026-11-20-x86_64-pointer-constants-compile-time.md)
+- **Baseline.** Use the same verified G2 SDK to build unchanged and patched
+  G3 helpers. Published G2 is a separate control. Its direct and ReleaseFast
+  object and selection-owner manifest commands each took over 200 seconds.
+  [Profile and command timings](plans/2026-11-20-x86_64-pointer-constants-compile-time.md#what-the-profile-shows)
+- **Experiment.** The Implementer will skip the byte-GEP lookup only when
+  the entire function has zero `alloca` instructions, including ones marked
+  removed. Compare the whole fixture and its 16 body/probe pairs. Require
+  matching object and manifest bytes and 10,240 matching native observations
+  per route, plus selector Tier 2. [Experiment and controls](plans/2026-11-20-x86_64-pointer-constants-compile-time.md#experiment-and-decision)
+- **Decision.** If unchanged G3 consistently passes all four deadlines,
+  report the paired timings and stop. If its times straddle the deadline,
+  repeat the focused runs. The Reviewer advances to cold builds of `z_llvm`
+  and then Zig only when the same baseline command reproducibly overruns,
+  the correctness checks pass, and all four candidate commands finish under
+  120 seconds in each of three consecutive rounds. [Cold-build decision](plans/2026-11-20-x86_64-pointer-constants-compile-time.md#when-to-run-cold-builds)
 
 Completed work includes the [LLVM-free toolchain](plans/2026-11-19-x86_64-releasefast-llvm-dependency-removal.md),
 [loop register allocation](plans/2026-11-18-loop-register-residency.md) and
