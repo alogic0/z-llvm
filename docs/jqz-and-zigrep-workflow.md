@@ -143,6 +143,44 @@ development workstation the shared source is
 and `~/prog/zig-json-query`. Shared regex and file-audit code live in
 `~/prog/zig-regex` and `~/prog/zig-file-audit`.
 
+### Receipt checks with jqz 0.38
+
+Use jqz 0.38.0 or later for the maintained quoted-scan workflow. Check the
+selected binary with `command -v jqz` and `jqz --version`. Keep substantial
+queries in named `.jqz` files and load them with `-f`.
+
+Use `assert(predicate, detail)` when a failed comparison needs to identify
+the offending record. On a false predicate, jqz exits 1 and writes one compact
+JSON diagnostic to stderr with `kind: "assertion_failed"`. Put the path,
+expected value and observed value in the detail. jqz evaluates the detail on
+failure and marks it as truncated if its serialized size exceeds 4,096 bytes.
+The maintained file check reports the first missing file, size mismatch or
+digest mismatch in receipt order. [File verification](../tools/validation/quoted_scan_receipt/verify-files.jqz)
+
+Preserve stderr and the command's exit status through shell wrappers. A bad
+receipt can produce exit 1. A malformed input or duplicate key in an inventory
+index produces exit 2. An ordinary `jqz -e` predicate also uses exit 1 for a
+final false or null, and 4 for no output. Use `set -o pipefail` when piping a
+filesystem inventory into jqz so a producer failure also stops the check.
+
+Use `concat([…])` to assemble strings inside the query. It preserves their
+UTF-8 bytes and requires every element to be a string. For a quoted-scan
+freezer audit, the case list supplies each name and expected exit code. The
+command list supplies the actual invocation and log paths. Compare the arrays
+in their original order. Swapping two command rows must fail even when both
+exit successfully. From the repository root, this checks the 50-case audit
+in one invocation. Use the absolute stage path recorded in its command logs.
+
+```bash
+stage="$PWD/local-state/validations/zig-object-emission-20261121/batch-01/fixed-input-quoted-scan-freezer-audit-02"
+jqz -e --arg stage "$stage" --argjson expected_count 50 --slurpfile cases "$stage/cases.json" \
+  -f tools/validation/verify_quoted_scan_commands.jqz "$stage/commands.json"
+```
+
+The publisher binds its staged script and five query files into each new
+receipt. Use the publisher revision and query files recorded by the original
+run when replaying a sealed packet. [Publisher instructions](development_storage.md#verifying-a-terminal-stage-collection)
+
 ### Inspect compiler and storage records
 
 From the repository root, these read-only commands find trace-handling code

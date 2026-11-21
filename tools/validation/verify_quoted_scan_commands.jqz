@@ -1,0 +1,17 @@
+# Compare the ordered cases with their freeze.sh command records.
+assert(length($cases[0]) == $expected_count,
+    {reason: "unexpected_case_count", expected: $expected_count, observed: length($cases[0])})
+and all(.,
+    assert(.outcome == "completed" and .returncode == .actual_returncode,
+        {reason: "incomplete_command", cwd, outcome, returncode, actual_returncode})
+    and assert(.argv == ["/bin/bash", concat([.cwd, "/freeze.sh"])],
+        {reason: "unexpected_argv", cwd, argv}))
+and assert(
+    map(., {code: .returncode, stdout, stderr})
+    == map($cases[0], {
+        code: .exit,
+        stdout: concat([$stage, "/commands/", .name, ".stdout"]),
+        stderr: concat([$stage, "/commands/", .name, ".stderr"])
+    }),
+    {reason: "ordered_command_mismatch", expected_count: length($cases[0]), observed_count: length(.)}
+)

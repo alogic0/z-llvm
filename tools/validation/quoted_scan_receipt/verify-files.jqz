@@ -5,6 +5,11 @@
 | index_by(.path)
 | all(
     $receipt[0].files,
-    (root()[.path]?.bytes? ?? -1) == .bytes
-    and (root()[.path]?.sha256? ?? "") == .sha256
+    assert(exists(root()[.path]?), {reason: "missing_file", path})
+    and assert(root()[.path].bytes == .bytes, {
+        reason: "size_mismatch", path, expected: .bytes, observed: root()[.path].bytes
+    })
+    and assert(root()[.path].sha256 == .sha256, {
+        reason: "digest_mismatch", path, expected: .sha256, observed: root()[.path].sha256
+    })
 )

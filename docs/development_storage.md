@@ -171,4 +171,4 @@ cp "$project"/tools/validation/quoted_scan_receipt/*.jqz "$packet/"
 (cd "$packet" && "$project/tools/publish-quoted-scan-receipt" "$project" . "$owner")
 ```
 
-The publisher uses `jqz` and `zig-file-audit` on PATH. Set `ZIG_FILE_AUDIT` to the executable's absolute path when it is installed outside PATH.
+The publisher uses jqz 0.38.0 or later and `zig-file-audit` on PATH. Set `ZIG_FILE_AUDIT` to the executable's absolute path when it is installed outside PATH. File comparison failures report the offending receipt entry on stderr and exit 1. Preserve jqz exit 2 for input or query errors. Replay a sealed packet with its recorded publisher and query revision. [jqz receipt workflow](jqz-and-zigrep-workflow.md#receipt-checks-with-jqz-038)

@@ -32,9 +32,12 @@ scratch_hash() {
 }
 storage_hash=$(scratch_hash storage.json)
 verify_packet() {
-    jqz -e -f required-evidence.jqz "$1" >/dev/null || { echo "Required evidence check failed for $1" >&2; return 1; }
-    jqz -e --arg sha "$storage_hash" 'any(.files,.path=="storage.json" and .sha256==$sha)' "$1" >/dev/null
-    inventory | jqz -e --slurpfile receipt "$1" -f verify-files.jqz >/dev/null || { echo "File verification failed for $1" >&2; return 1; }
+    jqz -e -f required-evidence.jqz "$1" >/dev/null
+    jqz -e --arg sha "$storage_hash" '
+        .files | each | where(.path == "storage.json")
+        | assert(.sha256 == $sha, {reason: "digest_mismatch", path, expected: .sha256, observed: $sha})
+    ' "$1" >/dev/null
+    inventory | jqz -e --slurpfile receipt "$1" -f verify-files.jqz >/dev/null
 }
 candidate="$scratch/receipt.json"
 inventory | jqz -f select-files.jqz |

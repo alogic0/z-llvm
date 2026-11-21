@@ -10,7 +10,9 @@ Every agent working on z_llvm must read and follow the
 - A search exits 0 for a match and 1 for a miss. Any other exit is an error.
   Preserve stderr and pause any acceptance or cleanup decision that relies
   on that search.
-- Use `jqz` for JSON and NDJSON queries. For a tool defect, follow the
+- Use `jqz` for JSON and NDJSON queries. For new receipt checks, use the
+  [jqz 0.38 workflow](docs/jqz-and-zigrep-workflow.md#receipt-checks-with-jqz-038)
+  and preserve assertion diagnostics and tool exit codes. For a tool defect, follow the
   workflow in the owning repository. A verified workaround for a missing
   convenience feature lets independent project work continue.
 
