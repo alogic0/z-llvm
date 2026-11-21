@@ -503,5 +503,6 @@ comptime {
     if (@import("builtin").is_test) {
         _ = @import("storage_cleanup/tests.zig");
         _ = @import("storage_cleanup/inventory.zig");
+        _ = @import("storage_cleanup/archived_layouts.zig");
     }
 }
