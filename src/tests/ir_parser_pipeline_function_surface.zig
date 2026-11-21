@@ -747,6 +747,34 @@ test "parser infers zero implicit entry block before nonnumeric result" {
     try std.testing.expectEqualStrings("0", module.functions.items[0].blocks.items[0].name);
 }
 
+test "parser rejects a duplicate implicit entry after indexing explicit blocks" {
+    const input =
+        \\define void @duplicate_implicit_entry() {
+        \\  ret void
+        \\a:
+        \\  ret void
+        \\b:
+        \\  ret void
+        \\c:
+        \\  ret void
+        \\d:
+        \\  ret void
+        \\e:
+        \\  ret void
+        \\f:
+        \\  ret void
+        \\g:
+        \\  ret void
+        \\h:
+        \\  ret void
+        \\0:
+        \\  ret void
+        \\}
+    ;
+
+    try std.testing.expectError(error.DuplicateBlock, ir.Module.parse(std.testing.allocator, input));
+}
+
 test "parser and verifier accept pointer integer casts" {
     const input =
         \\target triple = "x86_64-unknown-linux-gnu"

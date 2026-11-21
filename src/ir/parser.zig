@@ -2,6 +2,39 @@ const std = @import("std");
 const core = @import("core.zig");
 const parser_helpers = @import("parser_helpers.zig");
 
+const BlockLabels = struct {
+    allocator: std.mem.Allocator,
+    names: std.StringHashMapUnmanaged(void) = .empty,
+    disabled: bool = false,
+
+    const linear_limit = 8;
+
+    fn reset(labels: *BlockLabels) void {
+        labels.names.clearAndFree(labels.allocator);
+        labels.disabled = false;
+    }
+
+    fn duplicate(labels: *BlockLabels, function: *const core.Function, name: []const u8) bool {
+        const blocks = function.blocks.items;
+        if (!labels.disabled and blocks.len >= linear_limit) {
+            if (labels.lookupOrInsert(blocks, name)) |found| return found else |_| {
+                labels.reset();
+                labels.disabled = true;
+            }
+        }
+        return function.blockIndex(name) != null;
+    }
+
+    fn lookupOrInsert(labels: *BlockLabels, blocks: []const core.BasicBlock, name: []const u8) std.mem.Allocator.Error!bool {
+        if (labels.names.count() == 0) {
+            // The first indexed lookup includes any implicit entry already appended.
+            try labels.names.ensureTotalCapacity(labels.allocator, linear_limit + 1);
+            for (blocks) |block| labels.names.putAssumeCapacityNoClobber(block.name, {});
+        }
+        return (try labels.names.getOrPut(labels.allocator, name)).found_existing;
+    }
+};
+
 pub fn parse(allocator: std.mem.Allocator, text: []const u8) !core.Module {
     var module: core.Module = .{
         .allocator = allocator,
@@ -21,6 +54,8 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) !core.Module {
 
     var current_function: ?usize = null;
     var current_block: ?usize = null;
+    var block_labels: BlockLabels = .{ .allocator = allocator };
+    defer block_labels.reset();
 
     var lines = std.mem.splitScalar(u8, module.source, '\n');
     while (lines.next()) |raw_line| {
@@ -112,6 +147,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) !core.Module {
             for (function.blocks.items) |block| {
                 if (block.terminator == null) return error.BlockWithoutTerminator;
             }
+            block_labels.reset();
             current_function = null;
             current_block = null;
             continue;
@@ -123,7 +159,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) !core.Module {
         if (std.mem.endsWith(u8, line, ":")) {
             const name = std.mem.trim(u8, line[0 .. line.len - 1], " \t");
             if (name.len == 0) return error.EmptyBlockName;
-            if (function.blockIndex(name) != null) return error.DuplicateBlock;
+            if (block_labels.duplicate(function, name)) return error.DuplicateBlock;
             try function.blocks.append(allocator, core.BasicBlock.init(name));
             current_block = function.blocks.items.len - 1;
             continue;
