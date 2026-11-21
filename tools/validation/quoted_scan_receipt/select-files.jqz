@@ -1,0 +1,17 @@
+.entries
+| each
+| where(.metadata.kind == "file")
+| where(
+    matches(.path, "^children/[^/]+\\.json$")
+    or matches(.path, "^commands/[^/]+\\.stderr$")
+    or matches(.path, "^[^/]+\\.(zig|sh)$")
+    or matches(.path, "^(select-files|construct-receipt|required-evidence|verify-files|closed-storage)\\.jqz$")
+    or matches(.path, "^(correctness|identities|summary|pairs|commands|boundaries|storage|source-comparison)\\.json$")
+    or matches(.path, "^checks\\.(json|log|storage-layout\\.json)$")
+    or matches(.path, "^launcher(-start\\.ns|-end\\.ns|\\.exit|\\.log)$")
+    or matches(.path, "^(scan\\.patch|builder\\.version|source-bindings\\.txt|serialization-acquired\\.ns)$")
+    or matches(.path, "^(prior-checks\\.log|retention\\.md|review\\.md|verification\\.txt)$")
+)
+| {path, bytes: .metadata.size, sha256}
+| sort_by(.path)
+| collect

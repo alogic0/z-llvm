@@ -1,0 +1,20 @@
+where(
+    .schema == "fixed-input-quoted-identifier-verify-v1"
+    and .stage == "fixed-input-quoted-scan-01"
+    and length(filter(.files, matches(.path, "^children/"))) == 10
+    and length(filter(.files, matches(.path, "^commands/"))) == 19
+    and length(unique(map(.files, .path))) == length(.files)
+)
+| .files
+| each
+| index_by(.path)
+| all(
+    [
+        "launcher.exit", "review.md", "storage.json", "verification.txt",
+        "freeze.sh", "select-files.jqz", "construct-receipt.jqz",
+        "required-evidence.jqz", "verify-files.jqz", "closed-storage.jqz",
+        "checks.json", "identities.json", "summary.json",
+        "pairs.json", "correctness.json", "scan.patch"
+    ],
+    (root()[.]?.bytes? ?? 0) > 0
+)

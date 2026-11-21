@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+project=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+zig=${ZIG:-zig}
+if [[ $("$zig" version) != "$(cat "$project/.zigversion")" ]]; then
+    printf 'Select the compiler pinned in .zigversion with ZIG=/path/to/zig.\n' >&2
+    exit 2
+fi
+storage=${ZLLVM_STORAGE_ROOT:-$project}
+bootstrap=$storage/local-state/tmp/validation-tools
+if [[ -z ${ZIG_LOCAL_CACHE_DIR:-} || -z ${ZIG_GLOBAL_CACHE_DIR:-} ]]; then
+    for path in "$storage/local-state" "$storage/local-state/tmp" "$bootstrap" "$bootstrap/local-cache" "$bootstrap/global-cache" "$bootstrap/build.lock"; do
+        if [[ -L $path ]]; then printf 'refusing symlink: %s\n' "$path" >&2; exit 2; fi
+    done
+    mkdir -p -- "$bootstrap"
+    exec 8>>"$bootstrap/build.lock"
+    flock -x 8
+fi
+exec "$zig" run -O ReleaseFast \
+    --cache-dir "${ZIG_LOCAL_CACHE_DIR:-$bootstrap/local-cache}" \
+    --global-cache-dir "${ZIG_GLOBAL_CACHE_DIR:-$bootstrap/global-cache}" \
+    "$project/tools/check_storage_closure.zig" -- "$@"

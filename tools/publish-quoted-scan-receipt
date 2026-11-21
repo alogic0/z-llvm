@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 3 ]]; then
+    printf 'usage: publish-quoted-scan-receipt PROJECT_ROOT PACKET_DIR OWNER_DIR\n' >&2
+    exit 2
+fi
+project=$(cd -- "$1" && pwd -P)
+packet=$(cd -- "$2" && pwd -P)
+owner=$(cd -- "$3" && pwd -P)
+cd -- "$packet"
+exec 9<.
+flock -x 9
+audit=${ZIG_FILE_AUDIT:-zig-file-audit}
+cmp -- "$project/tools/publish-quoted-scan-receipt" freeze.sh
+for name in select-files construct-receipt required-evidence verify-files closed-storage; do
+    cmp -- "$project/tools/validation/quoted_scan_receipt/$name.jqz" "$name.jqz"
+done
+
+jqz -se 'length(.)==1 and .[0]==0' launcher.exit >/dev/null
+test -s review.md
+test -s verification.txt
+jqz -se 'length(.)==1 and .[0].status=="finished" and .[0].returncode==0 and .[0].actual_returncode==0' checks.json >/dev/null
+scratch=$(mktemp -d -- .receipt.pending.XXXXXXXX)
+trap 'rm -f -- "$scratch/storage.json" "$scratch/receipt.json"; rmdir -- "$scratch"' EXIT
+"$project/tools/check-storage-closure" "$project" storage.json "$owner" > "$scratch/storage.json"
+jqz -se -f closed-storage.jqz "$scratch/storage.json" >/dev/null
+
+inventory() { "$audit" scan . --hash --max-depth 2 --exclude "$scratch" --exclude receipt.json; }
+scratch_hash() {
+    "$audit" scan "$scratch" --hash --max-depth 1 |
+        jqz -er --arg file "$1" '.entries|each|where(.path==$file)|.sha256'
+}
+storage_hash=$(scratch_hash storage.json)
+verify_packet() {
+    jqz -e -f required-evidence.jqz "$1" >/dev/null || { echo "Required evidence check failed for $1" >&2; return 1; }
+    jqz -e --arg sha "$storage_hash" 'any(.files,.path=="storage.json" and .sha256==$sha)' "$1" >/dev/null
+    inventory | jqz -e --slurpfile receipt "$1" -f verify-files.jqz >/dev/null || { echo "File verification failed for $1" >&2; return 1; }
+}
+candidate="$scratch/receipt.json"
+inventory | jqz -f select-files.jqz |
+    jqz -p --slurpfile checks checks.json --slurpfile identities identities.json \
+        --slurpfile summary summary.json --slurpfile storage "$scratch/storage.json" -f construct-receipt.jqz > "$candidate"
+verify_packet "$candidate"
+if [[ -e receipt.json || -L receipt.json ]]; then
+    test -f receipt.json
+    test ! -L receipt.json
+    verify_packet receipt.json
+    cmp -- "$candidate" receipt.json
+else
+    chmod =rw -- "$candidate"
+    ln -T -- "$candidate" receipt.json
+fi
+scratch_hash receipt.json

@@ -1,0 +1,21 @@
+where(length(.) == 1)
+| .[0]
+| .comparison_consumers_closed == true
+  and .lifetime == "validation"
+  and .state == "disposable"
+  and (.physical.present == true or .physical.present == false)
+  and length(filter(.transactions, .phase == "after_all_consumers")) == 1
+  and (
+    (.final_collector_exit == 0
+     and any(.transactions, .phase == "after_all_consumers" and .status == "complete"))
+    or
+    (.final_collector_exit > 0
+     and length(.final_log.path? ?? "") > 0 and (.final_log.bytes? ?? 0) > 0
+     and matches(.final_log.sha256? ?? "", "^[0-9a-f]{64}$")
+     and any(.transactions,
+         .phase == "after_all_consumers" and .status == "failed"
+         and .current_integrity_verified == false
+         and .removed == 0 and .reclaimed_allocated_file_bytes == 0
+         and length(.file.path? ?? "") > 0 and (.file.bytes? ?? 0) > 0
+         and matches(.file.sha256? ?? "", "^[0-9a-f]{64}$")))
+  )

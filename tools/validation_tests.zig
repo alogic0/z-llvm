@@ -1,6 +1,7 @@
 const std = @import("std");
 const u = @import("validation/common.zig");
 const Runner = @import("validation/runner.zig").Runner;
+const storage_closure = @import("validation/storage_closure.zig");
 const elf = @import("validation/object_contract.zig");
 const native_faults = @import("validation/native_faults.zig");
 const native_comparison = @import("validation/native_comparison.zig");
@@ -714,6 +715,32 @@ const Fixture = struct {
         return destination;
     }
 };
+test "storage closure uses the agreed report path even with an identical sibling" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const native = .{ .mode = "apply", .status = "complete", .current_integrity_verified = true, .removed = 1, .reclaimed_allocated_file_bytes = 4096 };
+    const report = try f.path("report.json");
+    try f.c.writeJson(report, native);
+    const report_bytes = try f.c.read(report);
+    const report_sha = try f.c.digest(report);
+    const log = try f.write("collector.log", "done\n");
+    _ = try f.write("terminal.exit", "0\n");
+    const storage = try f.path("storage.json");
+    for ([_][]const u8{ "report.json", "absent-sibling.json" }, 0..) |name, index| {
+        _ = try f.write("collection.path", try f.c.fmt("{s}\n", .{name}));
+        const tx = .{ .phase = "after_all_consumers", .file = .{ .path = name, .bytes = report_bytes.len, .sha256 = report_sha }, .mode = native.mode, .status = native.status, .current_integrity_verified = native.current_integrity_verified, .removed = native.removed, .reclaimed_allocated_file_bytes = native.reclaimed_allocated_file_bytes };
+        try f.c.writeJson(storage, .{ .state = "disposable", .lifetime = "validation", .comparison_consumers_closed = true, .physical = .{ .present = false }, .final_collector_exit = 0, .transactions = .{tx}, .final_log = .{ .path = log, .bytes = 5, .sha256 = try f.c.digest(log) } });
+        const result = storage_closure.verify(f.c.a, io, f.directory, storage, f.directory);
+        if (index == 0) {
+            try std.testing.expectEqualStrings(try f.c.read(storage), try result);
+        } else {
+            try std.testing.expectError(error.TerminalReportNotFound, result);
+            try std.testing.expectEqualStrings(report_sha, try f.c.digest(report));
+        }
+    }
+}
+
 test "quoted TSV preserves tabs, quotes, Unicode and multiline fields" {
     var f: Fixture = undefined;
     try f.init();

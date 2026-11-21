@@ -1,0 +1,10 @@
+.entries
+| each
+| where(.metadata.kind == "file")
+| {path, bytes: .metadata.size, sha256}
+| index_by(.path)
+| all(
+    $receipt[0].files,
+    (root()[.path]?.bytes? ?? -1) == .bytes
+    and (root()[.path]?.sha256? ?? "") == .sha256
+)

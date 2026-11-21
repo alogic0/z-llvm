@@ -156,3 +156,19 @@ The end-of-cycle review confirms these earlier collections and closes any final
 consumers. Keep the terminal receipts for deferred collection. Completion includes a
 recorded storage disposition even when a real consumer requires retention.
 See [storage cleanup](storage_cleanup.md) for verified release formats and guards.
+
+### Verifying a terminal stage collection
+
+Run `tools/check-storage-closure PROJECT_ROOT STORAGE_JSON OWNER_DIR` with the pinned Zig. On success it writes the verified storage JSON to stdout. The checker matches the final transaction against the owner's `terminal.exit` and `collection.path`, checks the exact project-relative report and final log with `zig-file-audit`, and compares the recorded collection fields with the report.
+
+The checker honors `ZIG_LOCAL_CACHE_DIR` and `ZIG_GLOBAL_CACHE_DIR` independently. Each unset path defaults to the corresponding `local-cache` or `global-cache` under `local-state/tmp/validation-tools`. Set `ZLLVM_STORAGE_ROOT` when the storage owner differs from the checkout containing the checker. Standalone use after workspace closure shares this bootstrap and its build lock with `tools/run-validation`, including when launched from a packet directory.
+
+For a fresh fixed-input quoted-scan packet, set `project`, `packet` and `owner` to absolute paths. Stage the publisher and its five query files alongside the completed evidence. A successful invocation prints the receipt SHA-256. Re-entry verifies membership, live hashes and agreement with a freshly constructed receipt.
+
+```bash
+cp "$project/tools/publish-quoted-scan-receipt" "$packet/freeze.sh"
+cp "$project"/tools/validation/quoted_scan_receipt/*.jqz "$packet/"
+(cd "$packet" && "$project/tools/publish-quoted-scan-receipt" "$project" . "$owner")
+```
+
+The publisher uses `jqz` and `zig-file-audit` on PATH. Set `ZIG_FILE_AUDIT` to the executable's absolute path when it is installed outside PATH.

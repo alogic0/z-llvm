@@ -1,0 +1,22 @@
+{
+    schema: "fixed-input-quoted-identifier-verify-v1",
+    stage: "fixed-input-quoted-scan-01",
+    source: $identities[0].source,
+    patch_sha256: $identities[0].patch_sha256,
+    spelling_controls_sha256: $identities[0].reviewed_spelling_receipt_sha256,
+    canonical_reference_sha256: $identities[0].canonical_reference_sha256,
+    input_sha256: $identities[0].input_sha256,
+    builder_sha256: $identities[0].builder_sha256,
+    binaries: $identities[0].binaries,
+    managed_exit: $checks[0].returncode,
+    actual_exit: $checks[0].actual_returncode,
+    primary: "parse through successful no-pass object verification",
+    summary: $summary[0],
+    storage: {
+        lifetime: $storage[0].lifetime,
+        state: $storage[0].state,
+        present: $storage[0].physical.present,
+        final_collector_exit: $storage[0].final_collector_exit
+    },
+    files: .
+}
