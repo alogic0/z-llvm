@@ -83,7 +83,7 @@ pub fn verifyPacket(e: *core.Engine) !bool {
     return true;
 }
 
-test "archive membership requires exactly one row with the recorded size and digest" {
+test "storage cleanup: archive membership requires exactly one row with the recorded size and digest" {
     const expected = copies[0].member;
     try requireMember(&.{ copies[1].member, expected }, expected);
     try std.testing.expectError(error.InvalidArchivedLayoutMember, requireMember(&.{copies[1].member}, expected));
