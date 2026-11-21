@@ -16,6 +16,10 @@ maintained evidence:
 | `RUN/KEY.storage-layout.json` | The exact mapping, producer state and hashes of the terminal result and diagnostic records. Retained after collection. |
 | `local-state/artifacts/` | Shared immutable inputs and explicitly maintained objects. |
 
+The storage owner recorded how to distinguish two sealed diagnostic copies
+from the three publisher runs' genuine workspace sidecars.
+[Archived publisher layout decision](plans/2026-11-21-archived-workspace-layouts.md)
+
 The collector's own build caches and staging executable also live under
 `local-state/tmp/storage-cleanup-build/`; its installed executable, locks and
 cleanup records remain under `local-state/storage-cleanup/`. Its build lock

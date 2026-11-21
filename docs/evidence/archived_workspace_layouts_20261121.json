@@ -1,0 +1,24 @@
+{
+  "schema": "zllvm-archived-workspace-layout-decision-v1",
+  "packet_root": "local-state/validations/zig-object-emission-20261121/batch-01/storage-closure-publisher-03",
+  "receipt": {
+    "path": "receipt.json",
+    "bytes": 58321,
+    "sha256": "c5bfd7e00acfb99c1e9cb0690a287dd483e96d952b2af064db7fc2beacb562f8",
+    "file_count": 293
+  },
+  "copies": [
+    {
+      "packet_path": "evidence/diagnosed-01/checks.storage-layout.json",
+      "producer_path": "local-state/validations/zig-object-emission-20261121/batch-01/storage-closure-publisher-01/checks.storage-layout.json",
+      "bytes": 821,
+      "sha256": "c27e22ff38462d67c6141846a6d364cfc816967751501d28e90d85f86df59ec7"
+    },
+    {
+      "packet_path": "evidence/diagnosed-02/checks.storage-layout.json",
+      "producer_path": "local-state/validations/zig-object-emission-20261121/batch-01/storage-closure-publisher-02/checks.storage-layout.json",
+      "bytes": 821,
+      "sha256": "b36ad6f7c4078e8e27d527254fa6c1e2fd8656c423ff69fd23843292e55fca04"
+    }
+  ]
+}
