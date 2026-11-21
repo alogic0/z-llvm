@@ -3,14 +3,18 @@
 const std = @import("std");
 const core = @import("engine.zig");
 const p = core.p;
+const archived = @import("archived_layouts.zig");
 const layout = @import("../validation/storage_paths.zig");
 const workspace = @import("../validation/storage_workspace.zig");
 const u = @import("../validation/common.zig");
 
 pub fn discover(e: *core.Engine) !void {
+    const packet_present = try archived.verifyPacket(e);
+    e.archived_packet_was_absent = !packet_present;
     const names = try e.discoverPaths(&.{ "-g", "*.storage-layout.json" }, &.{"local-state/validations"});
     var lines = std.mem.tokenizeScalar(u8, names, '\n');
     while (lines.next()) |name| {
+        if (packet_present and archived.isCopy(name)) continue;
         var parsed = try e.load(e.c.gpa, name);
         defer parsed.deinit();
         var record = try std.json.parseFromValue(layout.Record, e.c.gpa, parsed.value, .{});
@@ -165,7 +169,7 @@ pub fn publish(e: *core.Engine, name: []const u8, reason: []const u8) ![]const u
     try e.pins();
     if (e.actions.items[i].status != .ready) return error.ReleaseCandidateHeld;
     for (e.actions.items[i].retained) |ev| try e.check(ev);
-    for (e.controls.items) |ev| try e.check(ev);
+    try e.verifyControls();
     const bytes = try std.json.Stringify.valueAlloc(e.c.gpa, release, .{ .whitespace = .indent_2 });
     defer e.c.gpa.free(bytes);
     try u.files.writeAtomic(e.c.io, .{ .path = try e.absolute(destination), .replace = false }, &.{ bytes, "\n" });

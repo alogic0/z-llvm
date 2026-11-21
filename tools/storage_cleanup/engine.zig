@@ -70,6 +70,7 @@ pub const Engine = struct {
     now_ns: i128,
     actions: std.ArrayList(Action) = .empty,
     controls: std.ArrayList(Evidence) = .empty,
+    archived_packet_was_absent: bool = false,
     held: std.ArrayList([]const u8) = .empty,
     checked_manifests: usize = 0,
     current_integrity_verified: bool = false,
@@ -1274,9 +1275,13 @@ pub const Engine = struct {
             if (try fa.metadata.mountId(dir.handle) != mount_id) return error.MountedCache;
         }
     }
+    pub fn verifyControls(e: *Engine) !void {
+        if (e.archived_packet_was_absent and try @import("archived_layouts.zig").present(e)) return error.ArchivedLayoutPacketAppeared;
+        for (e.controls.items) |row| try e.check(row);
+    }
     pub fn verifyEvidence(e: *Engine, a: Action) !void {
         e.hash_cache.clearRetainingCapacity();
-        for (e.controls.items) |row| try e.check(row);
+        try e.verifyControls();
         for (a.retained) |row| try e.check(row);
         if (a.interrupted_workspace_recovery != null) try @import("interrupted_workspaces.zig").quiescent(e, a, null);
         if (a.retired_compiler) |compiler| try retired_compiler.absent(e, compiler.path);
@@ -1291,7 +1296,7 @@ pub const Engine = struct {
         e.hash_cache.clearRetainingCapacity();
         var checked = std.StringHashMap([]const u8).init(e.c.gpa);
         defer checked.deinit();
-        for (e.controls.items) |row| try e.check(row);
+        try e.verifyControls();
         var replay = false;
         for (indexes) |index| {
             const a = e.actions.items[index];

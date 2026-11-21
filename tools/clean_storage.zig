@@ -403,7 +403,7 @@ pub fn main(init: std.process.Init) !void {
         }
         e.hash_cache.clearRetainingCapacity();
         try e.currentManifests(true);
-        for (e.controls.items) |row| try e.check(row);
+        try e.verifyControls();
     }
     try e.compactSnapshots();
     if (retire_held_products and apply) try @import("storage_cleanup/held_products.zig").finish(&e);
@@ -482,6 +482,7 @@ fn collectorSources(c: *u.Context) ![]const core.Evidence {
         .{ .path = "tools/storage_cleanup/retired_logs.zig", .bytes = @embedFile("storage_cleanup/retired_logs.zig") },
         .{ .path = "tools/storage_cleanup/jobs.zig", .bytes = @embedFile("storage_cleanup/jobs.zig") },
         .{ .path = "tools/storage_cleanup/shared_inputs.zig", .bytes = @embedFile("storage_cleanup/shared_inputs.zig") },
+        .{ .path = "tools/storage_cleanup/archived_layouts.zig", .bytes = @embedFile("storage_cleanup/archived_layouts.zig") },
         .{ .path = "tools/storage_cleanup/workspaces.zig", .bytes = @embedFile("storage_cleanup/workspaces.zig") },
         .{ .path = "tools/storage_cleanup/interrupted_workspaces.zig", .bytes = @embedFile("storage_cleanup/interrupted_workspaces.zig") },
         .{ .path = "tools/zllvm_artifact_store/store.zig", .bytes = @embedFile("zllvm_artifact_store/store.zig") },

@@ -233,7 +233,7 @@ pub fn migrateBatch(e: *core.Engine, store: *storage.Store, groups: []const Migr
     for (groups) |group| for (group.indexes) |index| {
         if (e.actions.items[index].status != .ready) return error.SharedInputHeld;
     };
-    for (e.controls.items) |control| try e.check(control);
+    try e.verifyControls();
     // The outer migration verifies all current targets before and after the
     // batch. Here, recheck their control files and each replaced input's bytes.
     try e.currentManifests(false);
