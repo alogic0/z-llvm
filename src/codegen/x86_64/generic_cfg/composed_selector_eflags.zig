@@ -215,7 +215,7 @@ fn validateInstructionsImpl(
         .allocator = allocator,
         .build_on_demand = forward != null,
     };
-    defer labels.positions.deinit(allocator);
+    defer allocator.free(labels.storage);
 
     var changed = true;
     while (changed) {
@@ -396,31 +396,59 @@ fn propagate(
 const LabelLookup = struct {
     instructions: []const Instruction,
     allocator: std.mem.Allocator,
-    positions: std.StringHashMapUnmanaged(usize) = .empty,
+    storage: []u8 = &.{},
+    entries: []const Entry = &.{},
     build_on_demand: bool,
 
     const min_instructions = 32;
 
+    const Entry = struct {
+        name: []const u8,
+        position: usize,
+
+        fn lessThan(_: void, a: Entry, b: Entry) bool {
+            return std.mem.lessThan(u8, a.name, b.name);
+        }
+
+        fn compareName(name: []const u8, entry: Entry) std.math.Order {
+            return std.mem.order(u8, name, entry.name);
+        }
+    };
+
     fn require(labels: *LabelLookup, name: []const u8) !usize {
         if (labels.build_on_demand) {
             labels.build_on_demand = false;
-            labels.build() catch labels.positions.clearAndFree(labels.allocator);
+            labels.build() catch {};
         }
-        const position = if (labels.positions.count() != 0)
-            labels.positions.get(name)
-        else
-            labelIndex(labels.instructions, name);
-        return position orelse error.EflagsUnknownBranchTarget;
+        if (labels.entries.len == 0) return labelIndex(labels.instructions, name) orelse error.EflagsUnknownBranchTarget;
+        const i = std.sort.lowerBound(Entry, labels.entries, name, Entry.compareName);
+        if (i == labels.entries.len or !std.mem.eql(u8, labels.entries[i].name, name)) return error.EflagsUnknownBranchTarget;
+        return labels.entries[i].position;
     }
 
     fn build(labels: *LabelLookup) std.mem.Allocator.Error!void {
-        for (labels.instructions, 0..) |instruction, i| switch (instruction) {
-            .label => |name| {
-                const entry = try labels.positions.getOrPut(labels.allocator, name);
-                if (!entry.found_existing) entry.value_ptr.* = i;
-            },
-            else => {},
-        };
+        var count: usize = 0;
+        for (labels.instructions) |instruction| {
+            if (instruction == .label) count += 1;
+        }
+        if (count == 0) return;
+
+        // Keep the alignment padding inside one caller allocation. Stack and
+        // fixed-buffer allocators can then reclaim it along with all entries.
+        const payload = std.math.mul(usize, count, @sizeOf(Entry)) catch return error.OutOfMemory;
+        const size = std.math.add(usize, payload, @alignOf(Entry) - 1) catch return error.OutOfMemory;
+        labels.storage = try labels.allocator.alloc(u8, size);
+        const aligned = std.mem.alignInBytes(labels.storage, @alignOf(Entry)).?;
+        const entries = std.mem.bytesAsSlice(Entry, aligned[0..payload]);
+        var next: usize = 0;
+        for (labels.instructions, 0..) |instruction, i| {
+            if (instruction != .label) continue;
+            entries[next] = .{ .name = instruction.label, .position = i };
+            next += 1;
+        }
+        // Stable order plus lowerBound selects the first original spelling.
+        std.mem.sort(Entry, entries, {}, Entry.lessThan);
+        labels.entries = entries;
     }
 };
 

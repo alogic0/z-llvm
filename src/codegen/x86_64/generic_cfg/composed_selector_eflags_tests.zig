@@ -226,8 +226,8 @@ test "EFLAGS indexed lookup keeps the first byte spelling, including on allocati
     });
     var counted = std.testing.FailingAllocator.init(allocator, .{});
     try eflags.validateInstructions(counted.allocator(), &code);
-    // The three dataflow arrays precede the initial table and its growth.
-    try std.testing.expect(counted.allocations > 5);
+    // The three dataflow arrays precede the single optional index allocation.
+    try std.testing.expectEqual(@as(usize, 4), counted.allocations);
     try std.testing.expectEqual(counted.allocated_bytes, counted.freed_bytes);
     for (0..counted.allocations) |i| {
         var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = i });
@@ -236,6 +236,30 @@ test "EFLAGS indexed lookup keeps the first byte spelling, including on allocati
         try std.testing.expect(failing.has_induced_failure);
         try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
     }
+}
+
+test "EFLAGS label index returns fixed-buffer capacity to the next validation" {
+    const first = indexedWindow(&.{ .{ .jmp = "L" }, .{ .label = "L" }, .ret, .{ .label = "L" }, .sete_eax, .ret });
+    const second: [512]eflags.Instruction = @splat(.ret);
+    for ([_]usize{ 0, 1, 3 }) |offset| {
+        var buffer: [2048]u8 align(16) = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+        const allocator = fixed.allocator();
+        _ = try allocator.alloc(u8, offset);
+        try eflags.validateInstructions(allocator, &first);
+        try std.testing.expectEqual(offset, fixed.end_index);
+        try eflags.validateInstructions(allocator, &second);
+        try std.testing.expectEqual(offset, fixed.end_index);
+    }
+    var odd: [33]eflags.Instruction = @splat(.ret);
+    odd[0] = .{ .jmp = "L" };
+    odd[1] = .{ .label = "L" };
+    var small_buffer: [384]u8 align(8) = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&small_buffer);
+    try eflags.validateInstructions(fixed.allocator(), &odd);
+    try std.testing.expectEqual(@as(usize, 0), fixed.end_index);
+    try eflags.validateInstructions(fixed.allocator(), second[0..96]);
+    try std.testing.expectEqual(@as(usize, 0), fixed.end_index);
 }
 
 test "EFLAGS indexed indirect targets retain short circuit and diagnostic order" {
