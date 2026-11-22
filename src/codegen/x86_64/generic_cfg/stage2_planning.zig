@@ -53,6 +53,10 @@ pub const stage2_max_blocks = 65_536;
 pub fn analyzeStageTwoNoSpillEnvelope(allocator: std.mem.Allocator, function: ir.Function) !StageTwoSummary {
     var liveness = try buildStageTwoLiveness(allocator, function);
     defer liveness.deinit();
+    return summarizeStageTwoPressure(allocator, function, liveness);
+}
+
+fn summarizeStageTwoPressure(allocator: std.mem.Allocator, function: ir.Function, liveness: StageTwoLiveness) !StageTwoSummary {
     var pressure_exempt_values = NameSet.init(allocator);
     defer pressure_exempt_values.deinit();
     try collectPressureExemptValues(&pressure_exempt_values, function);
@@ -438,6 +442,30 @@ pub fn buildSelectorAllocationPlan(allocator: std.mem.Allocator, function: ir.Fu
 /// Observe the exact private definition that lacks a register representation.
 /// The ordinary plan and its failure remain unchanged when no observer is used.
 pub fn buildSelectorAllocationPlanObserved(allocator: std.mem.Allocator, function: ir.Function, observer: ?*@import("rejection_observer.zig").Observer) !SelectorAllocationPlan {
+    return buildSelectorAllocationPlanWithFrameLiveness(allocator, function, observer, null);
+}
+
+/// One CFG attempt owns these sets until its frame requests pressure or the attempt exits.
+pub const FrameLiveness = struct {
+    sets: ?StageTwoLiveness = null,
+
+    pub fn deinit(saved: *FrameLiveness) void {
+        if (saved.sets) |*live| live.deinit();
+        saved.sets = null;
+    }
+};
+
+pub fn framePressure(allocator: std.mem.Allocator, function: ir.Function, saved: ?*FrameLiveness) !StageTwoSummary {
+    if (saved) |input| {
+        if (input.sets) |live| {
+            defer input.deinit();
+            return summarizeStageTwoPressure(allocator, function, live);
+        }
+    }
+    return analyzeStageTwoNoSpillEnvelope(allocator, function);
+}
+
+pub fn buildSelectorAllocationPlanWithFrameLiveness(allocator: std.mem.Allocator, function: ir.Function, observer: ?*@import("rejection_observer.zig").Observer, saved: ?*FrameLiveness) !SelectorAllocationPlan {
     var pressure_exempt_values = NameSet.init(allocator);
     defer pressure_exempt_values.deinit();
     try collectPressureExemptValues(&pressure_exempt_values, function);
@@ -661,6 +689,11 @@ pub fn buildSelectorAllocationPlanObserved(allocator: std.mem.Allocator, functio
     while (fork_values.next()) |name| try plan.preservation_values.put(name.*, {});
     plan.block_indexes = graph.block_indexes;
     graph.block_indexes = .empty;
+    if (saved) |input| {
+        std.debug.assert(input.sets == null);
+        input.sets = cfg_liveness;
+        cfg_liveness.blocks = .empty;
+    }
     return plan;
 }
 
@@ -1501,6 +1534,22 @@ fn checkIndexedPlanAllocation(allocator: std.mem.Allocator, function: ir.Functio
     try std.testing.expectEqual(@as(?usize, null), plan.blockIndex("absent"));
 }
 
+fn checkFramePlanAllocation(allocator: std.mem.Allocator, function: ir.Function, expected: StageTwoSummary, consume: bool) !void {
+    var saved: FrameLiveness = .{};
+    defer saved.deinit();
+    var plan = buildSelectorAllocationPlanWithFrameLiveness(allocator, function, null, &saved) catch |err| {
+        try std.testing.expect(saved.sets == null);
+        return err;
+    };
+    defer plan.deinit();
+    try std.testing.expect(saved.sets != null);
+    if (!consume) return;
+    const result = framePressure(allocator, function, &saved);
+    try std.testing.expect(saved.sets == null);
+    try std.testing.expectEqualDeep(expected, try result);
+    try std.testing.expectEqual(@as(?usize, 1), plan.blockIndex("\"left\""));
+}
+
 test "stage two indexed plan owns its transferred graph index through every allocation failure" {
     var module = try ir.Module.parse(std.testing.allocator,
         \\declare i64 @helper(i64)
@@ -1525,6 +1574,11 @@ test "stage two indexed plan owns its transferred graph index through every allo
     try module.verify();
     var moving = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
     try std.testing.checkAllAllocationFailures(moving.allocator(), checkIndexedPlanAllocation, .{module.functions.items[0]});
+    const function = module.functions.items[0];
+    const standalone = try analyzeStageTwoNoSpillEnvelope(std.testing.allocator, function);
+    for ([_]bool{ false, true }) |consume| {
+        try std.testing.checkAllAllocationFailures(moving.allocator(), checkFramePlanAllocation, .{ function, standalone, consume });
+    }
     try module.verify();
 }
 

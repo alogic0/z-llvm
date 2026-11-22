@@ -130,7 +130,9 @@ pub fn tryLowerComposedCfgObserved(
     if (function.blocks.items.len == 0) return unsupported(.{ .unsupported_control_flow = "stage2-empty-function" });
     if (function.blocks.items.len > stage2_max_blocks) return unsupported(.{ .no_spill_envelope = "stage2-block-count" });
 
-    var allocation_plan = try stage2_planning.buildSelectorAllocationPlanObserved(allocator, function, observer);
+    var frame_liveness: stage2_planning.FrameLiveness = .{};
+    defer frame_liveness.deinit();
+    var allocation_plan = try stage2_planning.buildSelectorAllocationPlanWithFrameLiveness(allocator, function, observer, &frame_liveness);
     defer allocation_plan.deinit();
 
     const start_len = machine.instructions.items.len;
@@ -148,7 +150,7 @@ pub fn tryLowerComposedCfgObserved(
 
     if (try bindPhysicalParams(&composed, function)) |diagnostic| return unsupported(diagnostic);
     if (try bindPhiResults(&composed, function)) |diagnostic| return unsupported(diagnostic);
-    if (try prepareObservedStackFrame(&composed, function)) |diagnostic| return unsupported(diagnostic);
+    if (try prepareObservedStackFrame(&composed, function, &frame_liveness)) |diagnostic| return unsupported(diagnostic);
     if (try bindStackParams(&composed, function)) |diagnostic| return unsupported(diagnostic);
     if (try stabilizeFramedPhiDestinations(&composed)) |diagnostic| return unsupported(diagnostic);
     if (try stabilizeFramedParams(&composed, function)) |diagnostic| return unsupported(diagnostic);
@@ -685,7 +687,7 @@ pub fn tryLowerComposedBlockObserved(
     defer dependency_domain.* = composed.address_dependencies;
 
     if (try bindPhysicalParams(&composed, function)) |diagnostic| return unsupported(diagnostic);
-    if (try prepareObservedStackFrame(&composed, function)) |diagnostic| return unsupported(diagnostic);
+    if (try prepareObservedStackFrame(&composed, function, null)) |diagnostic| return unsupported(diagnostic);
     if (try bindStackParams(&composed, function)) |diagnostic| return unsupported(diagnostic);
     if (try stabilizeFramedParams(&composed, function)) |diagnostic| return unsupported(diagnostic);
 
@@ -716,12 +718,14 @@ fn unsupported(diagnostic: Diagnostic) SelectionResult {
     return .{ .unsupported = diagnostic };
 }
 
-fn prepareObservedStackFrame(composed: *ComposedBlockSelector, function: ir.Function) !?Diagnostic {
+fn prepareObservedStackFrame(composed: *ComposedBlockSelector, function: ir.Function, frame_liveness: ?*stage2_planning.FrameLiveness) !?Diagnostic {
     composed.frame_setup_begin = composed.machine.instructions.items.len;
-    const diagnostic = (try selector_frame.prepareStackFrame(composed, function)) orelse {
+    const diagnostic = (try selector_frame.prepareStackFrameWithLiveness(composed, function, frame_liveness)) orelse {
         composed.frame_setup_end = composed.machine.instructions.items.len;
         return null;
     };
+    // An early frame refusal may precede the ordinary pressure request.
+    if (frame_liveness) |input| input.deinit();
     if (composed.rejection_observer) |observer| try observer.reject(.{
         .function = function,
         .position = 0,

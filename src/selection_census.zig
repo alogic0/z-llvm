@@ -571,11 +571,59 @@ test "selection census observes concrete frame rejection and preserves rollback"
     try std.testing.expect(capture.matches(result.unsupported.tagName(), result.unsupported.detail()));
     const payload = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, capture.payload.?, .{});
     defer payload.deinit();
-    const pressure = payload.value.object.get("pressure").?.object;
-    try std.testing.expectEqual(@as(i64, 2), pressure.get("blocks").?.integer);
+    const planning = @import("codegen/x86_64/generic_cfg/stage2_planning.zig");
+    const pressure = try std.json.parseFromValue(planning.StageTwoSummary, std.testing.allocator, payload.value.object.get("pressure").?, .{});
+    defer pressure.deinit();
+    try std.testing.expectEqual(@as(usize, 2), pressure.value.blocks);
+    try std.testing.expectEqualDeep(try planning.analyzeStageTwoNoSpillEnvelope(std.testing.allocator, module.functions.items[0]), pressure.value);
     try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
     try std.testing.expectEqual(.unassigned, machine.selection_owner);
     // A subsequent successful attempt clears every borrowed failure field.
     try std.testing.expectEqual(selector.SelectionResult.selected, try selector.tryLowerObserved(std.testing.allocator, &machine, module.functions.items[1], null, null, &observer));
     try std.testing.expect(capture.payload == null);
+}
+
+test "composed entries reject an unextended parameter before an oversized frame" {
+    const allocator = std.testing.allocator;
+    var module = try ir.Module.parse(allocator,
+        \\define i64 @one(i8 %value) {
+        \\entry:
+        \\  %buffer = alloca [2097152 x i32], align 16
+        \\  ret i64 0
+        \\}
+        \\define i64 @two(i8 %value) {
+        \\entry:
+        \\  %buffer = alloca [2097152 x i32], align 16
+        \\  br label %exit
+        \\exit:
+        \\  ret i64 0
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    const impl = @import("codegen/x86_64/generic_cfg/composed_selector_impl.zig");
+    const deps = @import("codegen/x86_64/generic_cfg/composed_selector_address_dependencies.zig");
+    var capture: Capture = .{ .arena = std.heap.ArenaAllocator.init(allocator) };
+    defer capture.arena.deinit();
+    var observer: observations.Observer = .{ .context = &capture, .reset_fn = Capture.reset, .reject_fn = Capture.reject };
+    for (module.functions.items) |function| {
+        var domain: deps.AddressDependencyDomain = .{};
+        var machine = x86.MachineFunction.init(function.name, function.ret_ty);
+        defer machine.deinit(allocator);
+        const result = if (function.blocks.items.len == 1)
+            try impl.tryLowerComposedBlockObserved(allocator, &machine, function, null, &domain, &observer)
+        else
+            try impl.tryLowerComposedCfgObserved(allocator, &machine, function, null, &domain, &observer);
+        try std.testing.expect(result == .unsupported);
+        try std.testing.expectEqualStrings("composed-block-param-i8-extension", result.unsupported.detail());
+        try std.testing.expect(capture.matches("no_emitter", result.unsupported.detail()));
+        const payload = try std.json.parseFromSlice(std.json.Value, allocator, capture.payload.?, .{});
+        defer payload.deinit();
+        try std.testing.expectEqualStrings("value", payload.value.object.get("parameter").?.object.get("name").?.string);
+        try std.testing.expectEqual(@as(i64, 1), payload.value.object.get("position").?.integer);
+        try std.testing.expect(payload.value.object.get("pressure").? == .null);
+        try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+        try std.testing.expectEqual(.unassigned, machine.selection_owner);
+        Capture.reset(&capture);
+    }
 }

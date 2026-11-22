@@ -40,7 +40,6 @@ const SelectorAllocationPlan = stage2_planning.SelectorAllocationPlan;
 const SelectorValueInterval = stage2_planning.SelectorValueInterval;
 const SpillSlotAssignment = stage2_planning.SpillSlotAssignment;
 const allocateSelectorIntervals = stage2_planning.allocateSelectorIntervals;
-const analyzeStageTwoNoSpillEnvelope = stage2_planning.analyzeStageTwoNoSpillEnvelope;
 const buildSelectorAllocationPlan = stage2_planning.buildSelectorAllocationPlan;
 const namedValue = stage2_planning.namedValue;
 const selectorValueMetadata = stage2_planning.selectorValueMetadata;
@@ -110,6 +109,10 @@ fn needsScalarPreservation(inst: ir.Instruction) bool {
 }
 
 pub fn prepareStackFrame(selector: *ComposedBlockSelector, function: ir.Function) !?Diagnostic {
+    return prepareStackFrameWithLiveness(selector, function, null);
+}
+
+pub fn prepareStackFrameWithLiveness(selector: *ComposedBlockSelector, function: ir.Function, frame_liveness: ?*stage2_planning.FrameLiveness) !?Diagnostic {
     var payload_bytes: u32 = 0;
     var scalar_slot_count: usize = 0;
     var array_count: usize = 0;
@@ -185,7 +188,7 @@ pub fn prepareStackFrame(selector: *ComposedBlockSelector, function: ir.Function
         }
     }
 
-    const pressure = try analyzeStageTwoNoSpillEnvelope(selector.allocator, function);
+    const pressure = try stage2_planning.framePressure(selector.allocator, function, frame_liveness);
     const saw_scalar_preservation = scalar_conversions > 1 or saw_scalar_literal;
     const reserve_spill_area = saw_scalar_preservation or saw_stack_arguments or saw_alloca or pressure.exceedsNoSpill() or saw_phi or saw_fixed_smul_overflow or saw_wide_icmp or saw_pair_intrinsic or saw_scalar_sse_call or saw_memory_fill or saw_int_to_fp_cast or (selector.allocation_plan != null and (selector.allocation_plan.?.spill_slots != 0 or selector.allocation_plan.?.preservation_spill_slots != 0));
     const spill_reserved_bytes = std.math.add(u32, spillReservedBytes(selector, reserve_spill_area) orelse return .{ .no_spill_envelope = "composed-block-spill-frame-size" }, std.math.mul(u32, std.math.add(u32, outgoing_stack_slots, atomic_slots) catch return .{ .no_spill_envelope = "scalar-atomic-frame-size" }, 8) catch return .{ .no_spill_envelope = "scalar-atomic-frame-size" }) catch return .{ .no_spill_envelope = "composed-block-call-stack-frame-size" };
