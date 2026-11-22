@@ -203,13 +203,27 @@ fn validateInstructionsImpl(
     defer allocator.free(live_in);
     @memset(live_in, false);
 
+    const index_targets = instructions.len >= LabelLookup.min_instructions;
+    var forward: ?ReachingSets = null;
+    defer if (forward) |sets| sets.deinit(allocator);
+    // Reserve mandatory storage before spending the caller's memory on the
+    // optional index. A failed reservation is reported at the original forward
+    // pass boundary, after the reverse and clobber checks have had their turn.
+    if (index_targets) forward = ReachingSets.init(allocator, instructions.len) catch null;
+    var labels: LabelLookup = .{
+        .instructions = instructions,
+        .allocator = allocator,
+        .build_on_demand = forward != null,
+    };
+    defer labels.positions.deinit(allocator);
+
     var changed = true;
     while (changed) {
         changed = false;
         var reverse_index = instructions.len;
         while (reverse_index != 0) {
             reverse_index -= 1;
-            const live_out = try successorLive(instructions, live_in, reverse_index);
+            const live_out = try successorLive(&labels, live_in, reverse_index);
             const next_live_in = switch (effectAt(instructions, effects, reverse_index)) {
                 .preserve => live_out,
                 .definition, .write => false,
@@ -224,7 +238,7 @@ fn validateInstructionsImpl(
     }
 
     for (instructions, 0..) |_, index| {
-        const live_out = try successorLive(instructions, live_in, index);
+        const live_out = try successorLive(&labels, live_in, index);
         switch (effectAt(instructions, effects, index)) {
             .clobber, .use_and_clobber => if (live_out) return error.EflagsClobberedWhileLive,
             .preserve, .definition, .use, .use_and_definition, .write => {},
@@ -232,12 +246,32 @@ fn validateInstructionsImpl(
     }
     if (live_in[0]) return error.EflagsConsumerWithoutDefinition;
 
-    try validateReachingDefinitions(allocator, instructions, effects);
+    if (forward == null) {
+        if (index_targets) return error.OutOfMemory;
+        forward = try ReachingSets.init(allocator, instructions.len);
+    }
+    try validateReachingDefinitions(&labels, effects, forward.?);
 }
 
-fn validateReachingDefinitions(allocator: std.mem.Allocator, instructions: []const Instruction, effects: ?[]const Effect) !void {
-    const reachable = try allocator.alloc(bool, instructions.len);
-    defer allocator.free(reachable);
+const ReachingSets = struct {
+    reachable: []bool,
+    undefined_in: []bool,
+
+    fn init(allocator: std.mem.Allocator, len: usize) !ReachingSets {
+        const reachable = try allocator.alloc(bool, len);
+        errdefer allocator.free(reachable);
+        return .{ .reachable = reachable, .undefined_in = try allocator.alloc(bool, len) };
+    }
+
+    fn deinit(sets: ReachingSets, allocator: std.mem.Allocator) void {
+        allocator.free(sets.undefined_in);
+        allocator.free(sets.reachable);
+    }
+};
+
+fn validateReachingDefinitions(labels: *LabelLookup, effects: ?[]const Effect, sets: ReachingSets) !void {
+    const instructions = labels.instructions;
+    const reachable = sets.reachable;
     @memset(reachable, false);
     reachable[0] = true;
 
@@ -245,8 +279,7 @@ fn validateReachingDefinitions(allocator: std.mem.Allocator, instructions: []con
     // enters the instruction without a flags definition.  Starting at the
     // function entry and joining with OR makes loop and diamond handling
     // independent of instruction adjacency.
-    const undefined_in = try allocator.alloc(bool, instructions.len);
-    defer allocator.free(undefined_in);
+    const undefined_in = sets.undefined_in;
     @memset(undefined_in, false);
     undefined_in[0] = true;
 
@@ -261,7 +294,7 @@ fn validateReachingDefinitions(allocator: std.mem.Allocator, instructions: []con
                 .use_and_clobber, .clobber => true,
             };
             try propagateToSuccessors(
-                instructions,
+                labels,
                 index,
                 undefined_out,
                 reachable,
@@ -284,18 +317,19 @@ fn effectAt(instructions: []const Instruction, effects: ?[]const Effect, index: 
     return if (effects) |semantic| semantic[index] else instructionEffect(instructions[index]);
 }
 
-fn successorLive(instructions: []const Instruction, live_in: []const bool, index: usize) !bool {
+fn successorLive(labels: *LabelLookup, live_in: []const bool, index: usize) !bool {
+    const instructions = labels.instructions;
     const instruction = instructions[index];
     return switch (instruction) {
         .indirect_jump => |jump| blk: {
             var live = false;
-            for (jump.targets) |target| live = live or live_in[try requireLabelIndex(instructions, target)];
+            for (jump.targets) |target| live = live or live_in[try labels.require(target)];
             break :blk live;
         },
-        .jmp => |target| live_in[try requireLabelIndex(instructions, target)],
+        .jmp => |target| live_in[try labels.require(target)],
         .je, .jne, .jo, .jc, .jp, .js, .jae, .jle => |target| blk: {
             const fallthrough = if (index + 1 < instructions.len) live_in[index + 1] else false;
-            break :blk fallthrough or live_in[try requireLabelIndex(instructions, target)];
+            break :blk fallthrough or live_in[try labels.require(target)];
         },
         .ret, .ud2, .direct_jump, .tail_jump_rax, .noreturn_direct_call => false,
         else => if (index + 1 < instructions.len) live_in[index + 1] else false,
@@ -303,20 +337,21 @@ fn successorLive(instructions: []const Instruction, live_in: []const bool, index
 }
 
 fn propagateToSuccessors(
-    instructions: []const Instruction,
+    labels: *LabelLookup,
     index: usize,
     undefined_out: bool,
     reachable: []bool,
     undefined_in: []bool,
     changed: *bool,
 ) !void {
+    const instructions = labels.instructions;
     const instruction = instructions[index];
     switch (instruction) {
         .indirect_jump => |jump| for (jump.targets) |target| {
-            propagate(try requireLabelIndex(instructions, target), undefined_out, reachable, undefined_in, changed);
+            propagate(try labels.require(target), undefined_out, reachable, undefined_in, changed);
         },
         .jmp => |target| propagate(
-            try requireLabelIndex(instructions, target),
+            try labels.require(target),
             undefined_out,
             reachable,
             undefined_in,
@@ -327,7 +362,7 @@ fn propagateToSuccessors(
                 propagate(index + 1, undefined_out, reachable, undefined_in, changed);
             }
             propagate(
-                try requireLabelIndex(instructions, target),
+                try labels.require(target),
                 undefined_out,
                 reachable,
                 undefined_in,
@@ -358,9 +393,36 @@ fn propagate(
     }
 }
 
-fn requireLabelIndex(instructions: []const Instruction, name: []const u8) !usize {
-    return labelIndex(instructions, name) orelse error.EflagsUnknownBranchTarget;
-}
+const LabelLookup = struct {
+    instructions: []const Instruction,
+    allocator: std.mem.Allocator,
+    positions: std.StringHashMapUnmanaged(usize) = .empty,
+    build_on_demand: bool,
+
+    const min_instructions = 32;
+
+    fn require(labels: *LabelLookup, name: []const u8) !usize {
+        if (labels.build_on_demand) {
+            labels.build_on_demand = false;
+            labels.build() catch labels.positions.clearAndFree(labels.allocator);
+        }
+        const position = if (labels.positions.count() != 0)
+            labels.positions.get(name)
+        else
+            labelIndex(labels.instructions, name);
+        return position orelse error.EflagsUnknownBranchTarget;
+    }
+
+    fn build(labels: *LabelLookup) std.mem.Allocator.Error!void {
+        for (labels.instructions, 0..) |instruction, i| switch (instruction) {
+            .label => |name| {
+                const entry = try labels.positions.getOrPut(labels.allocator, name);
+                if (!entry.found_existing) entry.value_ptr.* = i;
+            },
+            else => {},
+        };
+    }
+};
 
 fn labelIndex(instructions: []const Instruction, name: []const u8) ?usize {
     for (instructions, 0..) |instruction, index| switch (instruction) {

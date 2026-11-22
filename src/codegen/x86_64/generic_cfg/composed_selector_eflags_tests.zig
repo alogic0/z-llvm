@@ -203,3 +203,63 @@ test "conditional branch validation covers fallthrough and target paths" {
         eflags.validateInstructions(std.testing.allocator, &definition_free_predecessor),
     );
 }
+
+fn indexedWindow(prefix: []const eflags.Instruction) [64]eflags.Instruction {
+    var instructions: [64]eflags.Instruction = @splat(.ret);
+    @memcpy(instructions[0..prefix.len], prefix);
+    inline for (0..20) |i| {
+        instructions[32 + i] = .{ .label = std.fmt.comptimePrint("other-{d}", .{i}) };
+    }
+    return instructions;
+}
+
+test "EFLAGS indexed lookup keeps the first byte spelling, including on allocation failure" {
+    const allocator = std.testing.allocator;
+    const first = try allocator.dupe(u8, "L\x00a");
+    defer allocator.free(first);
+    const second = try allocator.dupe(u8, first);
+    defer allocator.free(second);
+    const target = try allocator.dupe(u8, first);
+    defer allocator.free(target);
+    const code = indexedWindow(&.{
+        .{ .jmp = target }, .{ .label = first }, .ret, .{ .label = second }, .sete_eax, .ret,
+    });
+    var counted = std.testing.FailingAllocator.init(allocator, .{});
+    try eflags.validateInstructions(counted.allocator(), &code);
+    // The three dataflow arrays precede the initial table and its growth.
+    try std.testing.expect(counted.allocations > 5);
+    try std.testing.expectEqual(counted.allocated_bytes, counted.freed_bytes);
+    for (0..counted.allocations) |i| {
+        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = i });
+        const outcome = eflags.validateInstructions(failing.allocator(), &code);
+        if (i < 3) try std.testing.expectError(error.OutOfMemory, outcome) else try outcome;
+        try std.testing.expect(failing.has_induced_failure);
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+    }
+}
+
+test "EFLAGS indexed indirect targets retain short circuit and diagnostic order" {
+    for ([_]bool{ false, true }) |missing_first| {
+        const targets: []const []const u8 = if (missing_first) &.{ "missing", "L" } else &.{ "L", "missing" };
+        const code = indexedWindow(&.{
+            .ret, .{ .indirect_jump = .{ .reg = .rcx, .targets = targets } }, .{ .label = "L" }, .sete_eax, .ret,
+        });
+        var counted = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+        const result = eflags.validateInstructions(counted.allocator(), &code);
+        if (missing_first) try std.testing.expectError(error.EflagsUnknownBranchTarget, result) else try result;
+        try std.testing.expect(counted.allocations > 3);
+        try std.testing.expectEqual(counted.allocated_bytes, counted.freed_bytes);
+    }
+
+    const missed = indexedWindow(&.{ .ret, .{ .jmp = "missing" } });
+    const clobber = indexedWindow(&.{ .sete_eax, .{ .div_arg32 = .rcx }, .{ .je = "missing" }, .sete_eax, .ret });
+    const forward_miss = indexedWindow(&.{ .{ .cmp_eax_imm32 = 0 }, .{ .je = "missing" }, .sete_eax, .ret });
+    for (1..3) |i| {
+        var reverse = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = i });
+        try std.testing.expectError(error.EflagsUnknownBranchTarget, eflags.validateInstructions(reverse.allocator(), &missed));
+        var ascending = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = i });
+        try std.testing.expectError(error.EflagsClobberedWhileLive, eflags.validateInstructions(ascending.allocator(), &clobber));
+        var forward = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = i });
+        try std.testing.expectError(error.OutOfMemory, eflags.validateInstructions(forward.allocator(), &forward_miss));
+    }
+}
