@@ -83,3 +83,57 @@ test "stack lifetimes do not invent overlap at a join of exclusive starts" {
     try verify(module, candidate, arena.allocator());
     try std.testing.expectEqualStrings(backing(candidate, "a"), backing(candidate, "b"));
 }
+
+test "stack lifetimes color only entry objects with both live decoded boundaries" {
+    var module = try ir.Module.parse(std.testing.allocator, declarations ++
+        \\define void @mixed() {
+        \\entry:
+        \\  %a = alloca [32768 x i8], align 16
+        \\  %b = alloca [32768 x i8], align 8
+        \\  %partial = alloca [32768 x i8], align 16
+        \\  call void @"llvm.lifetime.\73tart.p0"(ptr %"\61")
+        \\  call void @"llvm.lifetime.e\6Ed.p0"(ptr %a)
+        \\  call void @llvm.lifetime.start.p0(ptr %b)
+        \\  call void @llvm.lifetime.end.p0(ptr %b)
+        \\  call void @llvm.lifetime.start.p0(ptr %partial)
+        \\  call void @llvm.lifetime.end.p0(ptr %partial)
+        \\  br label %body
+        \\body:
+        \\  %late = alloca [32768 x i8], align 16
+        \\  call void @llvm.lifetime.start.p0(ptr %late)
+        \\  call void @llvm.lifetime.end.p0(ptr %late)
+        \\  ret void
+        \\}
+    );
+    defer module.deinit();
+    const source = module.functions.items[0];
+    for (source.blocks.items[0].instructions.items) |*inst| {
+        if (inst.kind != .call) continue;
+        const call = inst.kind.call;
+        if (ir.identifiers.eql(call.callee, "llvm.lifetime.end.p0") and
+            ir.identifiers.eql(call.args.items[0].value.named, "partial")) inst.removed = true;
+    }
+    try module.verify();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rewritten = (try lifetimes.legalize(arena.allocator(), source, null)).?;
+    try verify(module, rewritten, arena.allocator());
+    try std.testing.expectEqualStrings(backing(rewritten, "a"), backing(rewritten, "b"));
+    var partial_allocas: usize = 0;
+    var live_partial_markers: usize = 0;
+    for (rewritten.blocks.items[0].instructions.items) |inst| {
+        if (inst.kind == .alloca and ir.identifiers.eql(inst.result.?, "partial")) partial_allocas += 1;
+        if (!inst.removed and inst.kind == .call) {
+            try std.testing.expect(ir.identifiers.eql(inst.kind.call.args.items[0].value.named, "partial"));
+            try std.testing.expect(ir.identifiers.eql(inst.kind.call.callee, "llvm.lifetime.start.p0"));
+            live_partial_markers += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), partial_allocas);
+    try std.testing.expectEqual(@as(usize, 1), live_partial_markers);
+    const body = rewritten.blocks.items[1].instructions.items;
+    try std.testing.expectEqual(@as(usize, 4), body.len);
+    try std.testing.expect(body[0].kind == .alloca and ir.identifiers.eql(body[0].result.?, "late"));
+    try std.testing.expect(ir.identifiers.eql(body[1].kind.call.callee, "llvm.lifetime.start.p0"));
+    try std.testing.expect(ir.identifiers.eql(body[2].kind.call.callee, "llvm.lifetime.end.p0"));
+}

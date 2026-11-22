@@ -8,7 +8,7 @@ const storage = @import("storage_layout.zig");
 const forms = @import("scalar_forms.zig");
 
 const Object = struct {
-    name: []const u8,
+    entry_alloca: ?*const ir.AllocaInst,
     bytes: u32 = 0,
     alignment: u32 = 0,
     starts: bool = false,
@@ -56,7 +56,7 @@ pub fn legalize(a: std.mem.Allocator, source: ir.Function, context: ?*const mach
     const s = scratch.allocator();
     var names: cfg.BlockIndexes = .empty;
     var objects: std.ArrayList(Object) = .empty;
-    for (source.blocks.items, 0..) |block, bi| for (block.instructions.items) |inst| {
+    for (source.blocks.items, 0..) |block, bi| for (block.instructions.items) |*inst| {
         if (inst.removed) continue;
         if (bi == 0 and inst.kind == .phi) return null;
         if (inst.kind != .alloca) continue;
@@ -65,22 +65,7 @@ pub fn legalize(a: std.mem.Allocator, source: ir.Function, context: ?*const mach
         const entry = try names.getOrPut(s, name);
         if (entry.found_existing) return null;
         entry.value_ptr.* = objects.items.len;
-        var object: Object = .{ .name = name };
-        const alloca = inst.kind.alloca;
-        if (bi == 0 and alloca.isSingleObject() and alloca.allocated_ty_addrspace == null) {
-            if (storage.query(context, alloca.allocated_ty)) |layout| {
-                const attrs = std.mem.trim(u8, alloca.attrs orelse "", " \t");
-                const alignment = if (attrs.len == 0) layout.alignment else if (std.mem.startsWith(u8, attrs, "align "))
-                    std.fmt.parseUnsigned(u32, attrs[6..], 10) catch 0
-                else
-                    0;
-                if (layout.bytes != 0 and layout.bytes <= 65536 and alignment != 0 and alignment <= 16 and std.math.isPowerOfTwo(alignment)) {
-                    object.bytes = layout.bytes;
-                    object.alignment = @max(alignment, layout.alignment);
-                }
-            }
-        }
-        try objects.append(s, object);
+        try objects.append(s, .{ .entry_alloca = if (bi == 0) &inst.kind.alloca else null });
     };
     if (objects.items.len < 2) return null;
     const words = (objects.items.len + 63) / 64;
@@ -106,10 +91,22 @@ pub fn legalize(a: std.mem.Allocator, source: ir.Function, context: ?*const mach
     };
     var total: u64 = 0;
     var eligible: std.ArrayList(usize) = .empty;
-    for (objects.items, 0..) |object, oi| if (object.eligible()) {
+    for (objects.items, 0..) |*object, oi| {
+        if (!object.starts or !object.ends) continue;
+        const alloca = object.entry_alloca orelse continue;
+        if (!alloca.isSingleObject() or alloca.allocated_ty_addrspace != null) continue;
+        const layout = storage.query(context, alloca.allocated_ty) orelse continue;
+        const attrs = std.mem.trim(u8, alloca.attrs orelse "", " \t");
+        const alignment = if (attrs.len == 0) layout.alignment else if (std.mem.startsWith(u8, attrs, "align "))
+            std.fmt.parseUnsigned(u32, attrs[6..], 10) catch 0
+        else
+            0;
+        if (layout.bytes == 0 or layout.bytes > 65536 or alignment == 0 or alignment > 16 or !std.math.isPowerOfTwo(alignment)) continue;
+        object.bytes = layout.bytes;
+        object.alignment = @max(alignment, layout.alignment);
         total += std.mem.alignForward(u32, object.bytes, 16);
         try eligible.append(s, oi);
-    };
+    }
     if (total < 65536 or eligible.items.len < 2) return null;
     var graph = cfg.Graph.build(s, source) catch |err| switch (err) {
         error.OutOfMemory => return err,
