@@ -91,7 +91,7 @@ test "stack lifetimes color only entry objects with both live decoded boundaries
         \\  %a = alloca [32768 x i8], align 16
         \\  %b = alloca [32768 x i8], align 8
         \\  %partial = alloca [32768 x i8], align 16
-        \\  call void @"llvm.lifetime.\73tart.p0"(ptr %"\61")
+        \\  call void @"llvm.lifetime.\73tart.p0"(ptr %a)
         \\  call void @"llvm.lifetime.e\6Ed.p0"(ptr %a)
         \\  call void @llvm.lifetime.start.p0(ptr %b)
         \\  call void @llvm.lifetime.end.p0(ptr %b)
