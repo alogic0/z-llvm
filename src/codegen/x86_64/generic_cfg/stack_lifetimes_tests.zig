@@ -132,8 +132,10 @@ test "stack lifetimes color only entry objects with both live decoded boundaries
     try std.testing.expectEqual(@as(usize, 1), partial_allocas);
     try std.testing.expectEqual(@as(usize, 1), live_partial_markers);
     const body = rewritten.blocks.items[1].instructions.items;
-    try std.testing.expectEqual(@as(usize, 4), body.len);
+    try std.testing.expectEqual(@as(usize, 3), body.len);
     try std.testing.expect(body[0].kind == .alloca and ir.identifiers.eql(body[0].result.?, "late"));
     try std.testing.expect(ir.identifiers.eql(body[1].kind.call.callee, "llvm.lifetime.start.p0"));
     try std.testing.expect(ir.identifiers.eql(body[2].kind.call.callee, "llvm.lifetime.end.p0"));
+    const terminator = rewritten.blocks.items[1].terminator.?;
+    try std.testing.expect(terminator == .ret and terminator.ret.ty == .void and terminator.ret.value == null);
 }
