@@ -15,7 +15,9 @@ pub fn main(init: std.process.Init) !void {
     const out = c.env.get("ZLLVM_RUN_ROOT") orelse return error.ManagedStageRequired;
     const tmp = c.env.get("ZLLVM_TEMP_ROOT") orelse return error.ManagedStageRequired;
     var real = try rec.Records.init(&c, args[1], try c.join(&.{ out, "saved" }));
-    const copies = try c.join(&.{ out, "archival-fixtures" });
+    // The copied packets contain historical *.storage-layout.json records.
+    // Keep those copies outside native discovery of live validation layouts.
+    const copies = try c.join(&.{ tmp, "archival-fixtures" });
     try c.mkdir(copies);
     var archive = try rec.Records.init(&c, copies, try c.join(&.{ out, "archive-controls" }));
     for ([_][]const u8{ "fixed-input-quoted-scan-01", "select-body-attempts-01" }, [_][]const u8{ "quoted-scan-original.jqz", "select-attempts-original.jqz" }, 0..) |stage, profile, i| {

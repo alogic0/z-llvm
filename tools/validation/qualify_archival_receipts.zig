@@ -61,6 +61,7 @@ pub fn check(real: *rec.Records, fixture: *rec.Records, rel: []const u8, policy:
     if (closure_owner != null) {
         const marker = try fixture.path(try c.fmt("{s}/launcher.exit", .{packet}));
         try c.write(marker, "1\n");
+        try c.write(try c.join(&.{ fixture.work, "quoted-launcher.exit" }), try rec.readAbsolute(c, marker));
         for (try j.arr(changed, "files")) |*member| {
             if (j.is(try j.field(member.*, "path"), "launcher.exit")) {
                 member.* = try rec.fileIdentity(c, marker, "launcher.exit");
@@ -90,5 +91,16 @@ pub fn check(real: *rec.Records, fixture: *rec.Records, rel: []const u8, policy:
     }
     for ([_][]const u8{ "receipt.json", "receipt.sha256" }) |name| {
         if (fixture.identity(try c.fmt("{s}/{s}", .{ packet, name }))) |_| return error.ArchivePublished else |err| if (err != error.FileNotFound) return err;
+    }
+    // Preserve the inspected trace copies in evidence before releasing scratch.
+    for (try j.arr(manifest, "files")) |member| {
+        const path = try j.str(member, "path");
+        if (!std.mem.eql(u8, std.fs.path.basename(path), "profile.events.jsonl")) continue;
+        const source = try fixture.path(try c.fmt("{s}/{s}", .{ packet, path }));
+        const kept = try c.join(&.{ fixture.work, packet, path });
+        try c.mkdir(std.fs.path.dirname(kept).?);
+        try c.write(kept, try rec.readAbsolute(c, source));
+        if (!j.eql(try rec.fileIdentity(c, kept, path), member)) return error.WrongRetainedTrace;
+        try std.Io.Dir.cwd().deleteFile(c.io, source);
     }
 }
