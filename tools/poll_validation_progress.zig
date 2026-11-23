@@ -20,6 +20,13 @@ fn loadState(r: *rec.Records, path: []const u8, source: u.Value) !u.Value {
     return state;
 }
 pub fn poll(r: *rec.Records, stream: []const u8, policy: []const u8, state_dir: []const u8, limit: usize) !u.Value {
+    if (!std.fs.path.isAbsolute(policy)) return error.ExpectedRegularStreamAndPolicy;
+    return pollCaptured(r, stream, try rec.readAbsolute(r.c, policy), state_dir, limit);
+}
+
+/// The digest and jqz input have a single source, even if the original rule
+/// is replaced while this poll waits for its cursor or reads a new batch.
+pub fn pollCaptured(r: *rec.Records, stream: []const u8, rule: []const u8, state_dir: []const u8, limit: usize) !u.Value {
     const lock_dir = try rec.audit.openRoot(r.c.io, state_dir);
     defer lock_dir.close(r.c.io);
     const lock: std.Io.File = .{ .handle = lock_dir.handle, .flags = .{ .nonblocking = false } };
@@ -29,12 +36,12 @@ pub fn poll(r: *rec.Records, stream: []const u8, policy: []const u8, state_dir: 
     defer parent.close(r.c.io);
     const name = std.fs.path.basename(stream);
     const meta = try rec.audit.child(r.c.a, parent, name);
-    if (meta.kind != .file or !std.fs.path.isAbsolute(policy)) return error.ExpectedRegularStreamAndPolicy;
+    if (meta.kind != .file) return error.ExpectedRegularStreamAndPolicy;
     const file = try parent.openFile(r.c.io, name, .{ .follow_symlinks = false });
     defer file.close(r.c.io);
     const opened = try rec.audit.descriptor(file.handle);
     if (opened.inode != meta.inode or opened.device != meta.device) return error.StreamRotated;
-    const source = try u.toValue(r.c.a, .{ .path = stream, .device = meta.device, .inode = meta.inode, .policy_sha256 = try j.str(try rec.fileIdentity(r.c, policy, policy), "sha256") });
+    const source = try u.toValue(r.c.a, .{ .path = stream, .device = meta.device, .inode = meta.inode, .policy_sha256 = try u.digestBytes(r.c.a, rule) });
     const state_path = try r.c.join(&.{ state_dir, "progress.json" });
     var state = try loadState(r, state_path, source);
     const offset = try integer(state, "offset");
@@ -56,7 +63,8 @@ pub fn poll(r: *rec.Records, stream: []const u8, policy: []const u8, state_dir: 
         const batch = try r.c.fmt("{s}/rows-{d}.jsonl", .{ r.work, offset });
         try r.c.write(batch, data[0..end]);
         // No -e: a valid batch may contain zero checkpoint events.
-        const output = try r.query(&.{ "jqz", "--ndjson", "-f", policy, batch });
+        const snapshot = try r.querySnapshot("policy.jqz", rule);
+        const output = try r.query(&.{ "jqz", "--ndjson", "-f", snapshot, batch });
         var rows = std.mem.tokenizeScalar(u8, output, '\n');
         while (rows.next()) |line| {
             const event = (try j.parse(r.c.a, line)).value;

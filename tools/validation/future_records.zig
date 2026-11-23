@@ -39,6 +39,13 @@ pub const Records = struct {
         try r.runner.require(argv, stem, &r.c.env);
         return r.c.read(try r.c.fmt("{s}.stdout", .{stem}));
     }
+    /// Give the next jqz invocation the same bytes already read by its caller.
+    /// Each Records invocation owns a fresh work directory and runs serially.
+    pub fn querySnapshot(r: Records, name: []const u8, bytes: []const u8) ![]const u8 {
+        const file = try r.c.fmt("{s}/query-{d}-{s}", .{ r.work, r.sequence + 1, name });
+        try u.files.writeAtomic(r.c.io, .{ .path = file, .replace = false }, &.{bytes});
+        return file;
+    }
     pub fn filter(r: *Records, flags: []const u8, name: []const u8, bindings: []const [3][]const u8, inputs: []const []const u8) ![]const u8 {
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.appendSlice(r.c.a, &.{ "jqz", flags });

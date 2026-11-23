@@ -41,6 +41,40 @@ fn checkSavedRows(expected: u.Value, observed: u.Value) !void {
     if (!j.eql(expected, observed)) return error.WrongSavedCheckpoints;
 }
 
+fn checkRuleReplacement(c: *u.Context, out: []const u8, tmp: []const u8) !void {
+    const root = try c.join(&.{ out, "rule-replacement" });
+    const old_cursor = try c.join(&.{ root, "captured" });
+    const new_cursor = try c.join(&.{ root, "replacement" });
+    try c.mkdir(old_cursor);
+    try c.mkdir(new_cursor);
+    var r = try rec.Records.init(c, tmp, try c.join(&.{ root, "queries" }));
+    const stream = try r.path("replace-stream.jsonl");
+    const policy = try r.path("replace-rule.jqz");
+    const first = "{key:\"original\",occurrence:1,record:.}\n";
+    const second = "{key:\"replacement\",occurrence:1,record:.}\n";
+    const row = "{\"sequence\":10}\n";
+    try c.write(stream, row);
+    try c.write(policy, first);
+    const captured = try rec.readAbsolute(c, policy);
+    try u.files.writeAtomic(c.io, .{ .path = policy, .replace = true }, &.{second});
+    const old = try watch.pollCaptured(&r, stream, captured, old_cursor, watch.chunk_bytes);
+    const alerts = try j.field(old, "notifications");
+    if (alerts.object.count() != 1 or !alerts.object.contains("original") or
+        try j.integer(try j.field(old, "offset")) != row.len or
+        !j.is(try j.field(try j.field(old, "source"), "policy_sha256"), try u.digestBytes(c.a, first))) return error.WrongCapturedRule;
+    const actual_rule = try j.text((try j.arr(r.runner.commands.array.items[0], "argv"))[3]);
+    if (std.mem.eql(u8, actual_rule, policy) or !std.mem.eql(u8, try rec.readAbsolute(c, actual_rule), first)) return error.LiveRuleExecuted;
+
+    const state = try c.join(&.{ old_cursor, "progress.json" });
+    const before = try rec.readAbsolute(c, state);
+    if (watch.poll(&r, stream, policy, old_cursor, watch.chunk_bytes)) |_| return error.RuleRotationAccepted else |err| if (err != error.DifferentProgressSource) return err;
+    if (!std.mem.eql(u8, before, try rec.readAbsolute(c, state))) return error.CursorChangedOnRejection;
+    const next = try watch.poll(&r, stream, policy, new_cursor, watch.chunk_bytes);
+    const next_alerts = try j.field(next, "notifications");
+    if (next_alerts.object.count() != 1 or !next_alerts.object.contains("replacement") or
+        !j.is(try j.field(try j.field(next, "source"), "policy_sha256"), try u.digestBytes(c.a, second))) return error.ReplacementRuleMissed;
+}
+
 pub fn main(init: std.process.Init) !void {
     var c = try u.Context.init(init);
     const args = try init.minimal.args.toSlice(c.a);
@@ -89,5 +123,6 @@ pub fn main(init: std.process.Init) !void {
     const seven = try run(&r, stream, retry, state, watch.chunk_bytes);
     if ((try j.textField(seven, "partial_hex")).len != 0 or try j.integer(try j.field(try j.field(try j.field(seven, "notifications"), "seventh-attempt"), "sequence")) != 7) return error.SeventhCheckpointMismatch;
     if (!j.eql(seven, try run(&r, stream, retry, state, watch.chunk_bytes))) return error.DuplicateNotification;
-    try c.write(try c.join(&.{ out, "qualification.txt" }), "Matched both keyed retry rows and all four delivered application rows. Both later-row substitutions with unchanged keys and counts were rejected. Partial line and restart controls passed.\n");
+    try checkRuleReplacement(&c, out, tmp);
+    try c.write(try c.join(&.{ out, "qualification.txt" }), "Matched both retry and all four delivered application rows. Partial line, restart and wrong-occurrence controls passed. An atomic rule replacement after capture executed the original snapshot with its recorded digest. The changed rule left the old cursor untouched and a fresh cursor executed the replacement.\n");
 }
