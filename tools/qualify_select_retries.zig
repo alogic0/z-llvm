@@ -31,6 +31,7 @@ fn refusalControl(r: *rec.Records, rule: []const u8, tmp: []const u8, specific: 
     const label = if (specific) "specific-then-cfg" else "cfg-only";
     const state_dir = try c.join(&.{ r.work, label });
     try c.mkdir(state_dir);
+    var queries = try rec.Records.init(c, r.project, try c.join(&.{ state_dir, "queries" }));
     const stream = try c.fmt("{s}/{s}.ndjson", .{ tmp, label });
     const rows = [_]struct { name: []const u8, detail: []const u8 }{
         .{ .name = "iteration", .detail = "{\"iteration\":1}" },
@@ -48,16 +49,16 @@ fn refusalControl(r: *rec.Records, rule: []const u8, tmp: []const u8, specific: 
     const bytes = buffer.written();
     // A poll sees part of the final return. No return is visible until its newline.
     try c.write(stream, bytes[0 .. bytes.len - 2]);
-    const partial = try watch.poll(r, stream, rule, state_dir, watch.chunk_bytes);
+    const partial = try watch.poll(&queries, stream, rule, state_dir, watch.chunk_bytes);
     if ((try returns.summarize(c.a, partial)).attempts.len != 0) return error.PrematureReturn;
     const file = try std.Io.Dir.cwd().openFile(c.io, stream, .{ .mode = .read_write });
     defer file.close(c.io);
     try file.writePositionalAll(c.io, bytes[bytes.len - 2 ..], bytes.len - 2);
-    const final = try watch.poll(r, stream, rule, state_dir, watch.chunk_bytes);
+    const final = try watch.poll(&queries, stream, rule, state_dir, watch.chunk_bytes);
     const actual = try returns.summarize(c.a, final);
     const expected = (try j.parse(c.a, if (specific) rows[3].detail else rows[4].detail)).value;
     if (actual.attempts.len != 1 or actual.total_elapsed_ns != 9 or !j.eql(actual.attempts[0].refusal, try j.field(expected, "observation"))) return error.WrongRefusal;
-    if (!j.eql(final, try watch.poll(r, stream, rule, state_dir, watch.chunk_bytes))) return error.ChangedOnReentry;
+    if (!j.eql(final, try watch.poll(&queries, stream, rule, state_dir, watch.chunk_bytes))) return error.ChangedOnReentry;
     try c.writeJson(try c.join(&.{ state_dir, "returns.json" }), actual);
 }
 
