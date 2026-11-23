@@ -65,7 +65,7 @@ where(assert(.schema=="current-select-body-sealed-v1" and .source==$report[0].so
  "shared-files-comparison.json"
 ],assert(root()[.].bytes>0,{missing:.})))
 | $receipt[0].delivery
-| where(assert(length(.)==24 and length(unique(map(.,.path)))==24 and all(.,.bytes>0),{reason:"delivery_inventory"}))
+| where(assert(length(.)==24 and length(unique(map(.,.path)))==24,{reason:"delivery_inventory"}))
 | each | index_by(.path)
 | where(all(["plan","binary-ready","first-attempt","six-returns","seventh-attempt","first-cost","traced-output","comparisons-ready"],
     assert(exists(root()[concat([$packet,"/handoff/",.,".message"])]?) and
@@ -73,3 +73,5 @@ where(assert(.schema=="current-select-body-sealed-v1" and .source==$report[0].so
       exists(root()[concat([$packet,"/handoff/notifications/",.,"/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt"])]?),
       {reason:"required_delivery",event:.})))
 | map(keys(.),root()[.])
+# seal.sh hashes every message and applies test -s to each acceptance.
+| where(all(.,assert(matches(.path,"[.]message$") or .bytes>0,{reason:"empty_acceptance",path})))

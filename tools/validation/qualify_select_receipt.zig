@@ -43,6 +43,28 @@ fn reject(r: *rec.Records, original: u.Value, field: []const u8, rows: u.Value, 
     }
 }
 
+fn checkDeliveryContent(r: *rec.Records, original: u.Value, delivery: u.Value, policy: []const u8, bindings: []const []const u8) !void {
+    const marker = try j.str(delivery.array.items[1], "path");
+    const marker_bytes = try r.read(marker);
+    try r.c.write(try r.path(marker), "");
+    var empty_acceptance = try u.toValue(r.c.a, delivery);
+    empty_acceptance.array.items[1] = try r.identity(marker);
+    try reject(r, original, "delivery", empty_acceptance, "empty-acceptance", policy, bindings, "empty_acceptance");
+    try r.c.write(try r.path(marker), marker_bytes);
+
+    const message = try j.str(delivery.array.items[0], "path");
+    const message_bytes = try r.read(message);
+    try r.c.write(try r.path(message), "");
+    var empty_message = try u.toValue(r.c.a, delivery);
+    empty_message.array.items[0] = try r.identity(message);
+    var candidate = try u.toValue(r.c.a, original);
+    try u.put(r.c.a, &candidate, "delivery", empty_message);
+    const path = try r.c.join(&.{ r.project, "select-empty-message.json" });
+    try r.c.writeJson(path, candidate);
+    _ = try publish.run(r, .verify, "select", policy, path, bindings);
+    try r.c.write(try r.path(message), message_bytes);
+}
+
 pub fn check(r: *rec.Records, seal: []const u8) !void {
     const marker = "\nmust=(";
     const start = (std.mem.indexOf(u8, seal, marker) orelse return error.MissingLegacyList) + marker.len;
@@ -68,7 +90,7 @@ pub fn check(r: *rec.Records, seal: []const u8) !void {
     for (events) |event| {
         const first = delivery.array.items.len;
         try add(r, &delivery, try r.c.fmt("handoff/{s}.message", .{event}), "message\n", true);
-        for (recipients) |id| try add(r, &delivery, try r.c.fmt("handoff/notifications/{s}/{s}/accepted.txt", .{ event, id }), "accepted\n", true);
+        for (recipients) |id| try add(r, &delivery, try r.c.fmt("handoff/notifications/{s}/{s}/accepted.txt", .{ event, id }), "00000000-0000-4000-8000-000000000001\n", true);
         for ([_][]const u8{ "plan", "first-attempt", "seventh-attempt", "comparisons-ready" }) |old| {
             if (std.mem.eql(u8, event, old)) try four_events.array.appendSlice(delivery.array.items[first..]);
         }
@@ -102,6 +124,11 @@ pub fn check(r: *rec.Records, seal: []const u8) !void {
     _ = wrong.array.orderedRemove(1);
     try add(r, &wrong, "handoff/notifications/plan/unassigned/accepted.txt", "accepted\n", true);
     try reject(r, v, "delivery", wrong, "wrong-recipient", policy, bindings.items, "required_delivery");
+    var wrong_event = try u.toValue(r.c.a, delivery);
+    _ = wrong_event.array.orderedRemove(0);
+    try add(r, &wrong_event, "handoff/unlisted-event.message", "message\n", true);
+    try reject(r, v, "delivery", wrong_event, "wrong-event", policy, bindings.items, "required_delivery");
+    try checkDeliveryContent(r, v, delivery, policy, bindings.items);
     for ([_][]const u8{ "select/receipt.json", "select/receipt.sha256" }) |dest| {
         if (r.identity(dest)) |_| return error.PrematurePublication else |err| if (err != error.FileNotFound) return err;
     }
@@ -111,4 +138,5 @@ pub fn check(r: *rec.Records, seal: []const u8) !void {
         try argv.appendSlice(r.c.a, bindings.items);
         if (!std.mem.eql(u8, try r.query(argv.items), verified)) return error.SelectReceiptDigestMismatch;
     }
+    try r.c.write(try r.c.join(&.{ r.work, "qualification.txt" }), "Eight producer events, two recipients, 24 verified delivery identities. Public publish and recheck matched. The four-event subset, every single omission, extra and substituted duplicates, wrong event, wrong recipient, and empty acceptance failed before publication. An audited empty message passed the seal content check.\n");
 }

@@ -60,7 +60,11 @@ publish "$PWD" "$group" "$policy/select-current.jqz" "$candidate" \
   --bind report readback-01/report.json --bind ledger storage/final.json
 ```
 
-Use the actual stage names on retries. The policy verifies the required build, replay and storage members. It requires a message and two recipient acceptances for each of the eight delivery events in the producer's seal, for 24 distinct delivery paths. Use the eight-event policy with the adopted receipt command for this contract. A successor with different fields or delivery recipients supplies its own named policy. The two original-packet policies describe the saved quoted scan and earlier Select.body evidence.
+Use the actual stage names on retries. The eight-event policy verifies the required build, replay and storage members. Its event names are `plan`, `binary-ready`, `first-attempt`, `six-returns`, `seventh-attempt`, `first-cost`, `traced-output` and `comparisons-ready`.
+
+For each event the producer seals `handoff/<event>.message` and `handoff/notifications/<event>/<recipient>/accepted.txt` for both `01a1f063-a071-7603-b797-a927dcf66233` and `01a1ed95-6d13-7532-803a-576eed555ef8`. The policy checks those 24 distinct project-relative delivery identities. Each file must match its audited size and SHA-256. The seal permits an empty message and requires a nonempty acceptance file. The notification launcher checks the queue acknowledgment against the recipient when it writes the marker. The seal treats the marker contents as opaque bytes.
+
+Use this eight-event policy with the adopted receipt command for this contract. A successor with different fields or delivery recipients supplies its own named policy. The two original-packet policies describe the saved quoted scan and earlier Select.body evidence.
 
 ## Poll a progress stream
 
