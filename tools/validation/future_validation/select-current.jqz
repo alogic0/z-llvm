@@ -64,19 +64,12 @@ where(assert(.schema=="current-select-body-sealed-v1" and .source==$report[0].so
  concat(["storage/",$storage_stage,"/checked-collector.json"]),
  "shared-files-comparison.json"
 ],assert(root()[.].bytes>0,{missing:.})))
-| $receipt[0].delivery | each | index_by(.path)
-| where(assert(length(keys(.))==12 and all([
- "handoff/plan.message",
- "handoff/notifications/plan/01a1f063-a071-7603-b797-a927dcf66233/accepted.txt",
- "handoff/notifications/plan/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt",
- "handoff/first-attempt.message",
- "handoff/notifications/first-attempt/01a1f063-a071-7603-b797-a927dcf66233/accepted.txt",
- "handoff/notifications/first-attempt/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt",
- "handoff/seventh-attempt.message",
- "handoff/notifications/seventh-attempt/01a1f063-a071-7603-b797-a927dcf66233/accepted.txt",
- "handoff/notifications/seventh-attempt/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt",
- "handoff/comparisons-ready.message",
- "handoff/notifications/comparisons-ready/01a1f063-a071-7603-b797-a927dcf66233/accepted.txt",
- "handoff/notifications/comparisons-ready/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt"
-],root()[concat([$packet,"/",.])].bytes>0),{reason:"required_delivery"}))
+| $receipt[0].delivery
+| where(assert(length(.)==24 and length(unique(map(.,.path)))==24 and all(.,.bytes>0),{reason:"delivery_inventory"}))
+| each | index_by(.path)
+| where(all(["plan","binary-ready","first-attempt","six-returns","seventh-attempt","first-cost","traced-output","comparisons-ready"],
+    assert(exists(root()[concat([$packet,"/handoff/",.,".message"])]?) and
+      exists(root()[concat([$packet,"/handoff/notifications/",.,"/01a1f063-a071-7603-b797-a927dcf66233/accepted.txt"])]?) and
+      exists(root()[concat([$packet,"/handoff/notifications/",.,"/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt"])]?),
+      {reason:"required_delivery",event:.})))
 | map(keys(.),root()[.])

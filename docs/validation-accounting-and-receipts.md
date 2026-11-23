@@ -60,7 +60,7 @@ publish "$PWD" "$group" "$policy/select-current.jqz" "$candidate" \
   --bind report readback-01/report.json --bind ledger storage/final.json
 ```
 
-Use the actual stage names on retries. The policy verifies the required build, replay, storage and delivery members. Its declared roles and historical reference belong to that experiment. A successor with different fields or delivery recipients supplies its own named policy. The two original-packet policies describe the saved quoted scan and earlier Select.body evidence.
+Use the actual stage names on retries. The policy verifies the required build, replay and storage members. It requires a message and two recipient acceptances for each of the eight delivery events in the producer's seal, for 24 distinct delivery paths. Use the eight-event policy with the adopted receipt command for this contract. A successor with different fields or delivery recipients supplies its own named policy. The two original-packet policies describe the saved quoted scan and earlier Select.body evidence.
 
 ## Poll a progress stream
 
