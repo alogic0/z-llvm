@@ -43,9 +43,13 @@ fn reject(r: *rec.Records, original: u.Value, field: []const u8, rows: u.Value, 
     }
 }
 
-fn checkDeliveryContent(r: *rec.Records, original: u.Value, delivery: u.Value, policy: []const u8, bindings: []const []const u8) !void {
+fn checkDeliveryContent(r: *rec.Records, original: u.Value, delivery: u.Value, candidate_path: []const u8, policy: []const u8, bindings: []const []const u8) !void {
     const marker = try j.str(delivery.array.items[1], "path");
     const marker_bytes = try r.read(marker);
+    const changed = try r.c.a.dupe(u8, marker_bytes);
+    changed[0] ^= 1;
+    try r.c.write(try r.path(marker), changed);
+    if (publish.run(r, .publish, "select", policy, candidate_path, bindings)) |_| return error.ChangedAcceptancePublished else |err| if (err != error.MemberDigestMismatch) return err;
     try r.c.write(try r.path(marker), "");
     var empty_acceptance = try u.toValue(r.c.a, delivery);
     empty_acceptance.array.items[1] = try r.identity(marker);
@@ -87,10 +91,15 @@ pub fn check(r: *rec.Records, seal: []const u8) !void {
     const recipients = try producerWords(r, seal, "thread", 2);
     var delivery = u.array(r.c.a);
     var four_events = u.array(r.c.a);
-    for (events) |event| {
+    for (events, 0..) |event, event_index| {
         const first = delivery.array.items.len;
         try add(r, &delivery, try r.c.fmt("handoff/{s}.message", .{event}), "message\n", true);
-        for (recipients) |id| try add(r, &delivery, try r.c.fmt("handoff/notifications/{s}/{s}/accepted.txt", .{ event, id }), "00000000-0000-4000-8000-000000000001\n", true);
+        for (recipients, 0..) |id, recipient_index| {
+            // The seal accepts opaque nonempty bytes. Distinct contents also
+            // let a stale digest expose a mix-up between two acceptances.
+            const content = [_]u8{ 0xff, @intCast(event_index), @intCast(recipient_index) };
+            try add(r, &delivery, try r.c.fmt("handoff/notifications/{s}/{s}/accepted.txt", .{ event, id }), &content, true);
+        }
         for ([_][]const u8{ "plan", "first-attempt", "seventh-attempt", "comparisons-ready" }) |old| {
             if (std.mem.eql(u8, event, old)) try four_events.array.appendSlice(delivery.array.items[first..]);
         }
@@ -128,7 +137,7 @@ pub fn check(r: *rec.Records, seal: []const u8) !void {
     _ = wrong_event.array.orderedRemove(0);
     try add(r, &wrong_event, "handoff/unlisted-event.message", "message\n", true);
     try reject(r, v, "delivery", wrong_event, "wrong-event", policy, bindings.items, "required_delivery");
-    try checkDeliveryContent(r, v, delivery, policy, bindings.items);
+    try checkDeliveryContent(r, v, delivery, candidate, policy, bindings.items);
     for ([_][]const u8{ "select/receipt.json", "select/receipt.sha256" }) |dest| {
         if (r.identity(dest)) |_| return error.PrematurePublication else |err| if (err != error.FileNotFound) return err;
     }
@@ -138,5 +147,5 @@ pub fn check(r: *rec.Records, seal: []const u8) !void {
         try argv.appendSlice(r.c.a, bindings.items);
         if (!std.mem.eql(u8, try r.query(argv.items), verified)) return error.SelectReceiptDigestMismatch;
     }
-    try r.c.write(try r.c.join(&.{ r.work, "qualification.txt" }), "Eight producer events, two recipients, 24 verified delivery identities. Public publish and recheck matched. The four-event subset, every single omission, extra and substituted duplicates, wrong event, wrong recipient, and empty acceptance failed before publication. An audited empty message passed the seal content check.\n");
+    try r.c.write(try r.c.join(&.{ r.work, "qualification.txt" }), "Eight producer events, two recipients, 24 verified delivery identities. Public publish and recheck matched with 16 distinct opaque acceptances. The four-event subset, every single omission, extra and substituted duplicates, wrong event, wrong recipient, stale acceptance digest, and empty acceptance failed before publication. An audited empty message passed the seal content check.\n");
 }
