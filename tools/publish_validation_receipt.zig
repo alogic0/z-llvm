@@ -31,7 +31,7 @@ fn finished(r: *rec.Records, packet: []const u8, stage: []const u8, seen: std.St
     if (!eq(u8, code, "0") or !j.is(try j.field(record, "status"), "finished") or try j.integer(try j.field(record, "returncode")) != 0 or
         try j.integer(try j.field(record, "actual_returncode")) != 0) return error.UnsuccessfulStage;
 }
-fn validate(r: *rec.Records, packet: []const u8, policy: []const u8, input: []const u8, bindings: []const []const u8) ![]const u8 {
+fn validate(r: *rec.Records, mode: Mode, packet: []const u8, policy: []const u8, input: []const u8, bindings: []const []const u8) ![]const u8 {
     const bytes = try rec.readAbsolute(r.c, input);
     const v = (try j.parse(r.c.a, bytes)).value;
     if (v != .object or v.object.contains("files") == v.object.contains("members")) return error.ExpectedOneInventory;
@@ -40,10 +40,12 @@ fn validate(r: *rec.Records, packet: []const u8, policy: []const u8, input: []co
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     for (rows) |row| try memberId(r, &seen, row, packet, false);
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(r.c.a, &.{ "jqz", "-e", "--arg", "packet", packet, "--slurpfile", "receipt", input });
+    try argv.appendSlice(r.c.a, &.{ "jqz", "-e", "--arg", "packet", packet, "--arg", "receipt_mode", @tagName(mode), "--arg", "receipt_sha256", try u.digestBytes(r.c.a, bytes) });
     var names: std.StringHashMapUnmanaged(void) = .empty;
     try names.put(r.c.a, "packet", {});
     try names.put(r.c.a, "receipt", {});
+    try names.put(r.c.a, "receipt_mode", {});
+    try names.put(r.c.a, "receipt_sha256", {});
     if (bindings.len % 3 != 0) return error.InvalidBindings;
     try names.put(r.c.a, "finished", {});
     var stages = u.array(r.c.a);
@@ -71,7 +73,8 @@ fn validate(r: *rec.Records, packet: []const u8, policy: []const u8, input: []co
             _ = try storage_closure.verify(r.c.a, r.c.io, r.project, try r.path(try r.c.fmt("{s}/{s}", .{ packet, varname })), try r.path(value));
         } else if (eq(u8, flag, "--arg")) try argv.appendSlice(r.c.a, &.{ flag, varname, value }) else return error.InvalidBindings;
     }
-    try argv.appendSlice(r.c.a, &.{ "--argjson", "finished", try r.encode(stages), "--argjson", "closed", try r.encode(closed), "-f", policy, input });
+    const snapshot = try r.querySnapshot("receipt.json", bytes);
+    try argv.appendSlice(r.c.a, &.{ "--argjson", "finished", try r.encode(stages), "--argjson", "closed", try r.encode(closed), "--slurpfile", "receipt", snapshot, "-f", policy, snapshot });
     const extras = (try j.parse(r.c.a, try r.query(argv.items))).value;
     for (try j.array(extras)) |row| try memberId(r, &seen, row, packet, true);
     if (!eq(u8, bytes, try rec.readAbsolute(r.c, input))) return error.CandidateChanged;
@@ -97,7 +100,7 @@ pub fn run(r: *rec.Records, mode: Mode, packet: []const u8, policy: []const u8, 
     defer lock.unlock(r.c.io);
     const dest = try r.c.join(&.{ packet_path, "receipt.json" });
     const side = try r.c.join(&.{ packet_path, "receipt.sha256" });
-    const bytes = try validate(r, packet, policy, candidate, bindings);
+    const bytes = try validate(r, mode, packet, policy, candidate, bindings);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     const line = try r.c.fmt("{s}\n", .{std.fmt.bytesToHex(digest, .lower)});
@@ -107,11 +110,11 @@ pub fn run(r: *rec.Records, mode: Mode, packet: []const u8, policy: []const u8, 
             error.FileNotFound => {},
             else => return err,
         };
-        if (!eq(u8, bytes, try validate(r, packet, policy, candidate, bindings))) return error.CandidateChanged;
+        if (!eq(u8, bytes, try validate(r, mode, packet, policy, candidate, bindings))) return error.CandidateChanged;
         try publishOnce(r.c, dest, bytes);
     }
     try sameFile(r.c, dest, bytes);
-    if (!eq(u8, bytes, try validate(r, packet, policy, dest, bindings))) return error.ConflictingPublication;
+    if (!eq(u8, bytes, try validate(r, mode, packet, policy, dest, bindings))) return error.ConflictingPublication;
     if (mode == .publish) try publishOnce(r.c, side, line) else try sameFile(r.c, side, line);
     return line;
 }

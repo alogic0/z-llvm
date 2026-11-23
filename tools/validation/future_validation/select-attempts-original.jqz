@@ -1,4 +1,7 @@
-where(assert(.schema=="select-body-original-attempts-v1" and .stage=="select-body-attempts-01" and .source==$ids[0].source
+# Archival readback of the exact independently verified receipt bytes.
+where(assert($receipt_mode=="verify" and $receipt_sha256=="e4f9fe298eb2f22099eb143fb80645e887a12f347d4914cac008d3d933b2065c",
+    {reason:"archival_receipt",mode:$receipt_mode,sha256:$receipt_sha256}))
+| where(assert(.schema=="select-body-original-attempts-v1" and .stage=="select-body-attempts-01" and .source==$ids[0].source
     and $checks_path=="checks.json" and $storage_path=="storage.json" and $summary_path=="summary.json" and $ids_path=="identities.json"
     and .identities==$ids[0] and .managed_exit==0 and .actual_exit==0 and $checks[0].status=="finished"
     and $checks[0].actual_returncode==0 and $checks[0].returncode==0 and .results==$summary[0] and .results.outcome=="verified"

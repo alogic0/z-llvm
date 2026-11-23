@@ -15,16 +15,23 @@ pub fn main(init: std.process.Init) !void {
     const out = c.env.get("ZLLVM_RUN_ROOT") orelse return error.ManagedStageRequired;
     const tmp = c.env.get("ZLLVM_TEMP_ROOT") orelse return error.ManagedStageRequired;
     var real = try rec.Records.init(&c, args[1], try c.join(&.{ out, "saved" }));
+    const copies = try c.join(&.{ out, "archival-fixtures" });
+    try c.mkdir(copies);
+    var archive = try rec.Records.init(&c, copies, try c.join(&.{ out, "archive-controls" }));
     for ([_][]const u8{ "fixed-input-quoted-scan-01", "select-body-attempts-01" }, [_][]const u8{ "quoted-scan-original.jqz", "select-attempts-original.jqz" }, 0..) |stage, profile, i| {
         const packet = try c.join(&.{ try real.path(args[2]), stage });
         const rel = packet[real.project.len + 1 ..];
         const file = try c.join(&.{ packet, "receipt.json" });
         var options: std.ArrayList([]const u8) = .empty;
         try options.appendSlice(c.a, bindings);
-        if (i == 0) try options.appendSlice(c.a, &.{ "--closure", "storage.json", try c.fmt("{s}/storage/fixed-input-quoted-scan-closure-01", .{args[2]}) });
-        const hash = try publish.run(&real, .verify, rel, try real.rule(try c.fmt("future_validation/{s}", .{profile})), file, options.items);
+        const owner = if (i == 0) try c.fmt("{s}/storage/fixed-input-quoted-scan-closure-01", .{args[2]}) else null;
+        if (owner) |path| try options.appendSlice(c.a, &.{ "--closure", "storage.json", path });
+        const rule = try real.rule(try c.fmt("future_validation/{s}", .{profile}));
+        const hash = try publish.run(&real, .verify, rel, rule, file, options.items);
         try c.write(try c.join(&.{ real.work, try c.fmt("{s}.sha256", .{stage}) }), hash);
+        try @import("validation/qualify_archival_receipts.zig").check(&real, &archive, rel, rule, options.items, owner);
     }
+    try c.write(try c.join(&.{ archive.work, "qualification.txt" }), "Both frozen receipts verified. Each archival policy rejected publish, recheck, changed raw bytes and binding overrides. The quoted launcher failure, omitted Select.body launcher.exit and changed command count failed with their computed digests. No fixture receipt or sidecar was published.\n");
     const dir = try c.join(&.{ tmp, "packet" });
     try c.mkdir(dir);
     var r = try rec.Records.init(&c, tmp, try c.join(&.{ out, "fixtures" }));

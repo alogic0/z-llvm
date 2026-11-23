@@ -64,7 +64,14 @@ Use the actual stage names on retries. The eight-event policy verifies the requi
 
 For each event the producer seals `handoff/<event>.message` and `handoff/notifications/<event>/<recipient>/accepted.txt` for both `01a1f063-a071-7603-b797-a927dcf66233` and `01a1ed95-6d13-7532-803a-576eed555ef8`. The policy checks those 24 distinct project-relative delivery identities. Each file must match its audited size and SHA-256. The seal permits an empty message and requires a nonempty acceptance file. The notification launcher checks the queue acknowledgment against the recipient when it writes the marker. The seal treats the marker contents as opaque bytes.
 
-Use this eight-event policy with the adopted receipt command for this contract. A successor with different fields or delivery recipients supplies its own named policy. The two original-packet policies describe the saved quoted scan and earlier Select.body evidence.
+Use this eight-event policy with the adopted receipt command for this contract. A successor with different fields or delivery recipients supplies its own named policy.
+
+The two `*-original.jqz` policies are archival, verify-only rules for the independently checked receipts below. The publisher supplies reserved `$receipt_mode` and `$receipt_sha256` bindings. The latter hashes the exact candidate bytes used in the private jqz input snapshot. Archival `verify` also checks the recorded physical members and required evidence.
+
+| Policy | Frozen receipt SHA-256 |
+| --- | --- |
+| `quoted-scan-original.jqz` | `0812db0cf45de243e7e2fb32f24e4a382fe5c1b996f9fa134c2d30c4879ff1c1` |
+| `select-attempts-original.jqz` | `e4f9fe298eb2f22099eb143fb80645e887a12f347d4914cac008d3d933b2065c` |
 
 ## Poll a progress stream
 
