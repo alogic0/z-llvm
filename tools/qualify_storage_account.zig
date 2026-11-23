@@ -68,7 +68,17 @@ fn fixture(c: *u.Context, tmp: []const u8, out: []const u8, case: Case) !void {
         const fields = .{ .path = root, .producer = layout, .run_root = stage, .kind = "temporary_workspace", .metadata = .{ .kind = "directory" }, .status = if (removed) "removed" else "skipped", .reason = if (removed) @as(?[]const u8, null) else @as(?[]const u8, "active consumer"), .allocated_bytes = @as(usize, 4096), .reclaimed_file_bytes = @as(usize, if (removed) 4096 else 0), .file_count = 1, .measured = true, .retained = .{.{ .path = layout, .sha256 = try u.json.str(try r.identity(layout), "sha256") }} };
         try u.add(&actions, (try u.json.parse(c.a, try r.encode(fields))).value);
     }
-    try write(r, report, try r.encode(.{ .schema = "zllvm-storage-cleanup-v1", .status = "complete", .mode = "apply", .current_integrity_verified = true, .actions = actions, .removed = @as(usize, if (case == .held) 0 else 1), .reclaimed_allocated_file_bytes = @as(usize, if (case == .held) 0 else 4096) }));
+    const any_removed = case != .held;
+    try write(r, report, try r.encode(.{
+        .schema = "zllvm-storage-cleanup-v1",
+        .status = "complete",
+        .mode = "apply",
+        // A real no-candidate collection skips the deletion integrity check.
+        .current_integrity_verified = any_removed,
+        .actions = actions,
+        .removed = @as(usize, if (any_removed) 1 else 0),
+        .reclaimed_allocated_file_bytes = @as(usize, if (any_removed) 4096 else 0),
+    }));
     const line = "{\"phase\":\"removed\",\"action\":1,\"reclaimed_file_bytes\":4096}\n";
     if (case != .held and case != .absent_journal) try write(r, journal, switch (case) {
         .missing => "",
@@ -99,6 +109,8 @@ fn fixture(c: *u.Context, tmp: []const u8, out: []const u8, case: Case) !void {
     const v = (try u.json.parse(c.a, bytes)).value;
     const removed: usize = if (case == .held) 0 else 1;
     if ((try u.json.arr(v, "present_roots")).len != 2 - removed or (try u.json.arr(v, "removed_roots")).len != removed or
+        (try u.json.arr(v, "distinct_removal_reports")).len != removed or
+        try u.json.integer(try u.json.field(v, "removed_files")) != removed or
         try u.json.integer(try u.json.field(v, "scoped_reclaimed_allocated_file_bytes")) != removed * 4096 or
         try u.json.integer(try u.json.field(v, "checked_layouts")) != 2) return error.WrongFixtureDisposition;
     const first = (try u.json.arr(v, "present_roots"))[0];
