@@ -131,3 +131,5 @@ flock "$lock" tools/run-validation --output-root "$seal" checks seal_select_retr
 ```
 
 The readback drains the incremental poller to the end of the sealed trace and checks its terminal counters. Its `readback.json` contains the ordered returns and separately identified ordinary aggregate. The seal calls the public storage command for the readback layout, then calls public `publish` and `recheck` with `select-retry-readback.jqz`. Read `commands/commands.json` in each managed stage for the actual arguments and exits. The group receipt binds the readback, cursor, successful managed result, exact layout and physical ledger. The documented `recheck` command in the seal command log can be repeated with a fresh work directory. Close the seal workspace through ordinary managed collection and record its own removal outside the child receipt.
+
+At publication and recheck the child policy compares the ordered opening and closing brackets to the cursor, including every native elapsed time. It also checks the terminal retry count, proposal, iteration and refusal for each published row.

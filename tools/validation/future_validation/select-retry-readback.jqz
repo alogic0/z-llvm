@@ -20,4 +20,26 @@ where(assert(.schema=="select-retry-readback-receipt-v1" and .parent_sha256==$pa
  and $ledger[0].removed_roots[0].layout==concat([$packet,"/",$layout_path])
  and $ledger[0].removed_roots[0].root==$layout[0].temporary_root and $ledger[0].removed_roots[0].present==false,
  {reason:"retry_readback_closure"}))
-| []
+# Compare records in native sequence order. A table must account for every
+# return, including its original clock and its matching opening bracket.
+| sort_by(map(keys($cursor[0].notifications),$cursor[0].notifications[.]),.sequence)
+| where(assert(map(filter(.,.event=="retry_end"),{sequence,outcome:.details.outcome,error_name:.details.error_name,elapsed_ns:.details.elapsed_ns})
+    ==map($readback[0].traced.attempts,{sequence:.end_sequence,outcome,error_name,elapsed_ns})
+  and map(filter(.,.event=="retry_begin"),{sequence,iteration:.details.iteration,stage:.details.stage})
+    ==map($readback[0].traced.attempts,{sequence:.begin_sequence,iteration,stage})
+  and length(filter(.,.event=="profile_end"))==1 and .[-1].event=="profile_end"
+  and .[-1].details.succeeded and .[-1].details.counters.selected_functions==1
+  and .[-1].details.counters.original_form_retries==length($readback[0].traced.attempts),
+  {reason:"retry_readback_cursor_returns"}))
+| map($readback[0].traced.attempts,{row:.,events:root()}) | each
+| {row:.row,ordinal:length(filter(.events,.event=="retry_end" and .sequence<=root().row.end_sequence)),
+   proposal:sort_by(filter(.events,.event=="legalizer_end" and .sequence<root().row.begin_sequence),0 - .sequence)[0],
+   iteration:sort_by(filter(.events,.event=="iteration" and .sequence<root().row.begin_sequence),0 - .sequence)[0],
+   refusals:filter(.events,.event=="retry_point" and .sequence>root().row.begin_sequence and .sequence<root().row.end_sequence)}
+| where(assert(.row.ordinal==.ordinal and .row.begin_sequence<.row.end_sequence
+  and .row.rewrite_sequence==.proposal.sequence and .proposal.details.stage==.row.stage
+  and .iteration.sequence<.proposal.sequence and .iteration.details.iteration==.row.iteration
+  and .row.refusal==(sort_by(filter(.refusals,.details.name!="cfg_refusal"),0 - .sequence)[0]?.details.observation?
+    ?? filter(.refusals,.details.name=="cfg_refusal")[0]?.details.observation? ?? null),
+  {reason:"retry_readback_cursor_attribution",ordinal:.row.ordinal}))
+| count | []
