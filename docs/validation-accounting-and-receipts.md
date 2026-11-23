@@ -91,3 +91,43 @@ zig run -O ReleaseFast tools/poll_validation_progress.zig -- \
 ```
 
 The input stream must be append-only. Each poll reads the policy bytes once, records their SHA-256 and gives jqz a private snapshot of those bytes. The reader commits the byte offset, trailing partial line, occurrence counts and notifications in one atomic replacement of `progress.json`. Stream replacement, observed truncation and a changed policy require a new state directory. Consume `notifications` by stable checkpoint key. An existing delivery service can use that key with its per-recipient acceptance record. The application owner controls when elapsed-time notices remain eligible.
+
+## Read bounded Select.body retry returns
+
+The Implementer's prospective reader reports each completed original-form return for `codegen.aarch64.Select.body`. Each row carries the iteration, proposed legalizer, proposal and bracket sequences, observed refusal detail, outcome and native `retry_end.details.elapsed_ns`. The ordinary profile supplies its own aggregate retry time and count.
+
+For a growing stream, use one persistent cursor directory per trace. Give each poll fresh query scratch inside its managed stage. The following commands run inside that stage's launcher. Repeat them when more bytes are available, incrementing `poll_number`. The reader consumes up to 256 KiB per call. The second command prints the completed rows even when the next return is still open.
+
+```bash
+rule="$PWD/tools/validation/future_validation/select-retry-events.jqz"
+mkdir -p "$state"
+"$ZIG" run -O ReleaseFast tools/poll_validation_progress.zig -- \
+  "$stream" "$rule" "$state" "$ZLLVM_TEMP_ROOT/poll-$poll_number"
+"$ZIG" run -O ReleaseFast tools/read_select_retries.zig -- rows "$state/progress.json"
+```
+
+For an independent terminal packet, start in the project root. Set `group` to a **fresh** project-relative managed group. Prepare its plan and retention notes for `readback-01`, `seal-01` and `storage/close-01`. Set `parent` to the sealed producer's project-relative directory and `digest` to its independently approved receipt SHA-256. The trace and ordinary profile arguments are paths in that receipt's member inventory. The bounded qualification used `trace-01/profile.events.jsonl` and `ordinary-01/profile.json` from the packet with digest `ae37c353edeb42fc58dc6d1c52d5549026d141f4211df48fe6c2de6af624765d`. This reads the two identified inputs and publishes a separate child receipt. The parent keeps its own delivery contract.
+
+```bash
+set -euo pipefail
+export ZIG=/path/to/pinned/zig
+# Set group, parent, digest and the batch's shared timing lock first.
+readback="$group/readback-01"
+seal="$group/seal-01"
+owner="$group/storage/close-01"
+flock "$lock" tools/run-validation --output-root "$readback" checks read_select_retries \
+  "$parent" "$digest" trace-01/profile.events.jsonl ordinary-01/profile.json \
+  > "$readback/launcher.log" 2>&1
+
+rc=0
+flock "$lock" tools/clean-storage --minimal --apply > "$owner/collector.log" 2>&1 || rc=$?
+printf '%s\n' "$rc" > "$owner/terminal.exit"
+test "$rc" = 0
+zigrep --no-config -o 'local-state/retirements/automatic-storage-cleanup/[0-9]+-[0-9]+/report\.json$' \
+  "$owner/collector.log" > "$owner/collection.path"
+
+flock "$lock" tools/run-validation --output-root "$seal" checks seal_select_retries \
+  "$readback" "$owner" "$digest" > "$seal/launcher.log" 2>&1
+```
+
+The readback drains the incremental poller to the end of the sealed trace and checks its terminal counters. Its `readback.json` contains the ordered returns and separately identified ordinary aggregate. The seal calls the public storage command for the readback layout, then calls public `publish` and `recheck` with `select-retry-readback.jqz`. Read `commands/commands.json` in each managed stage for the actual arguments and exits. The group receipt binds the readback, cursor, successful managed result, exact layout and physical ledger. The documented `recheck` command in the seal command log can be repeated with a fresh work directory. Close the seal workspace through ordinary managed collection and record its own removal outside the child receipt.

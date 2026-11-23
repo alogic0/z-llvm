@@ -45,8 +45,15 @@ preserves object-order independence and distinguishes number representations;
 empty strings use explicit permissive extraction. Compiler and Fibonacci policy
 remain in this repository.
 
+For managed storage accounting, incremental progress and receipt workflows, see the
+[entry points and bounded Select.body invocation](validation-accounting-and-receipts.md#read-bounded-selectbody-retry-returns).
+
 | Validation role | Zig entry point / build step |
 | --- | --- |
+| Account for managed workspaces and observe native removal | `tools/account_validation_storage.zig` |
+| Poll an append-only validation event stream | `tools/poll_validation_progress.zig` |
+| Publish, verify or recheck a policy-bound receipt | `tools/publish_validation_receipt.zig` |
+| Read and seal bounded Select.body retry checkpoints | `tools/read_select_retries.zig`, `tools/seal_select_retries.zig` |
 | Unchanged upstream Zig program, including capture hook | `tools/run_real_program.zig` / `real-program` |
 | Whole-compiler build and self-rebuild with postopt or preopt captures | `tools/run_whole_compiler.zig` |
 | Full pinned upstream behavior suite with named outcome comparison and optional local hook | `tools/run_upstream_behavior.zig` |

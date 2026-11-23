@@ -1,0 +1,10 @@
+# Only completed newline-delimited rows enter this policy. Each selected event
+# keeps its native sequence as a stable checkpoint key across polling boundaries.
+where(assert(.schema=="compilation-events-v1" and
+  (.function==null or .function=="codegen.aarch64.Select.body"),{reason:"expected_bounded_select_trace"}))
+| where(.event=="profile_end" or .event=="iteration" or
+    (.event=="legalizer_end" and .details.outcome=="rewritten") or
+    .event=="retry_begin" or .event=="retry_end" or
+    (.event=="retry_point" and (.details.name=="inspection_refusal" or .details.name=="block_entry_refusal" or
+      .details.name=="instruction_refusal" or .details.name=="terminator_refusal")))
+| {key:tojson(.sequence),occurrence:1,record:{sequence,event,details}}

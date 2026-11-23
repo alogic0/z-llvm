@@ -1,0 +1,5 @@
+where(assert(.schema=="compilation-profile-v2" and .succeeded and length(.functions)==1
+  and .functions[0].name=="codegen.aarch64.Select.body" and .counters.selected_functions==1
+  and .counters.failed_functions==0 and .original_form_ns==.functions[0].original_form_ns,
+  {reason:"ordinary_select_profile"}))
+| {mode:"aggregate-only",original_form_ns,retries:.counters.original_form_retries}

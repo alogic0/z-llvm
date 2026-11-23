@@ -1,0 +1,19 @@
+where(assert(.schema=="select-retry-readback-receipt-v1" and .parent_sha256==$parent
+ and $readback_path==concat([$stage,"/readback.json"]) and $cursor_path==concat([$stage,"/progress.json"])
+ and $checks_path==concat([$stage,"/checks.json"]) and $layout_path==concat([$stage,"/checks.storage-layout.json"])
+ and $ledger_path==concat([$seal,"/storage/final.json"]) and $stage!=$seal
+ and map(.members,.path)==[$checks_path,$layout_path,$readback_path,$cursor_path,$ledger_path],
+ {reason:"retry_readback_inventory"}))
+| where(assert($checks[0].status=="finished" and $checks[0].returncode==0 and $checks[0].actual_returncode==0
+ and $readback[0].schema=="select-retry-readback-v1" and $readback[0].parent_sha256==$parent
+ and $readback[0].traced.terminal and $readback[0].ordinary.mode=="aggregate-only"
+ and $readback[0].traced.total_elapsed_ns==sum(map($readback[0].traced.attempts,.elapsed_ns))
+ and $cursor[0].offset==$readback[0].trace.bytes and $cursor[0].partial_hex==""
+ and $cursor[0].source.policy_sha256==$rule_sha256,
+ {reason:"retry_readback_result"}))
+| where(assert($ledger[0].status=="physically_closed" and $ledger[0].checked_layouts==1
+ and length($ledger[0].present_roots)==0 and length($ledger[0].removed_roots)==1
+ and $ledger[0].removed_roots[0].layout==concat([$packet,"/",$layout_path])
+ and $ledger[0].removed_roots[0].root==$layout[0].temporary_root and $ledger[0].removed_roots[0].present==false,
+ {reason:"retry_readback_closure"}))
+| []
