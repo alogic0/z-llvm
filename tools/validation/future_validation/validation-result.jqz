@@ -1,0 +1,8 @@
+# Minimal terminal packet for a future managed validation.
+where(assert(.schema=="managed-validation-result-v1" and .stage==$stage
+    and $checks_path=="checks.json" and $checks[0].status=="finished"
+    and $checks[0].returncode==0 and $checks[0].actual_returncode==0
+    and .returncode==$checks[0].returncode,{reason:"terminal_result"}))
+| .files | each | index_by(.path)
+| where(all(["checks.json","verification.txt"],assert(root()[.].bytes>0,{missing:.})))
+| []

@@ -1,0 +1,7 @@
+where(assert($layout[0].state=="disposable" and $layout[0].lifetime=="validation" and .mode=="apply",
+    {reason:"final_readback_layout_or_collector"}))
+| {comparison_consumers_closed:true,lifetime:$layout[0].lifetime,state:$layout[0].state,
+   physical:{present:$present,root:$layout[0].temporary_root},
+   final_collector_exit:$exit,final_log:$log,transactions:[
+     {phase:"after_all_consumers",mode,status,current_integrity_verified,removed,reclaimed_allocated_file_bytes,file:$file}
+   ]}

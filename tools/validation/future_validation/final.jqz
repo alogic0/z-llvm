@@ -1,0 +1,8 @@
+where(assert(length($verified)==1 and length($terminal)==1 and length($present)==1 and
+   length($verified[0].stages)+length($present[0])==$expected,{reason:"unaccounted_roots"}))
+| {schema:"developer-zig-phase-storage-v1", status:$status,
+   checked_layouts:$expected, terminal_collector:$terminal[0],
+   removed_roots:$verified[0].stages,
+   distinct_removal_reports:unique(map($verified[0].stages,.report)),
+   removed_files:sum(map($verified[0].stages,.files)),
+   scoped_reclaimed_allocated_file_bytes:$verified[0].total_scoped_allocated_file_bytes, present_roots:$present[0]}

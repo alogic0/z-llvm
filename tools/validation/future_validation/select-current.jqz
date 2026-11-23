@@ -1,0 +1,82 @@
+# --bind report READBACK/report.json --bind ledger storage/final.json
+# --stage inputs inputs-01 --stage build BUILD --stage trace TRACE --stage ordinary ORDINARY --stage readback READBACK --arg storage_stage CLOSE
+where(assert(.schema=="current-select-body-sealed-v1" and .source==$report[0].source
+ and $report_path==concat([$readback,"/report.json"]) and $ledger_path=="storage/final.json"
+ and .bounded_binary_sha256==$report[0].bounded_product.sha256 and .full_provider_sha256==$report[0].full_provider_sha256
+ and .capture_sha256==$report[0].captured_module and .definition_sha256==$report[0].definition
+ and matches(.source,"^[0-9a-f]{40}$")
+ and all([.bounded_binary_sha256,.full_provider_sha256,.capture_sha256,.definition_sha256],matches(.,"^[0-9a-f]{64}$"))
+ and .historical_full_receipt=="00513cecc57ec646193f43356c2b39b0e16f38af5b8c18b0fc041ed77b1e1fb9"
+ and .state==$ledger[0].status and length($report[0].attempts)==8 and $report[0].traced.nested_original_ns==sum(map($report[0].attempts,.elapsed_ns))
+ and sort_by($finished,.)==sort_by(["inputs-01",$build,$trace,$ordinary,$readback],.)
+ and matches($build,"^build-[0-9]+$") and matches($trace,"^trace-[0-9]+$") and matches($ordinary,"^ordinary-[0-9]+$")
+ and matches($readback,"^readback-[0-9]+$") and matches($storage_stage,"^close-[0-9]+$"),{reason:"select_current_fields"}))
+| .members | each | index_by(.path)
+| where(all([
+ "plan.md",
+ "inputs-01/inputs.json",
+ "executor.zig",
+ "readback.zig",
+ "trace_audit.zig",
+ "current_probe.zig",
+ "observer.patch",
+ "overlay.zig",
+ "captured-range.json",
+ "emitter-settings.json",
+ concat([$build,"/diagnostic.patch"]),
+ concat([$build,"/builder-execs.txt"]),
+ concat([$build,"/building.json"]),
+ concat([$build,"/product.json"]),
+ concat([$build,"/sources/emit-body.zig"]),
+ concat([$trace,"/entry.json"]),
+ concat([$trace,"/context.json"]),
+ concat([$trace,"/profile.events.jsonl"]),
+ concat([$trace,"/profile.json"]),
+ concat([$trace,"/result.json"]),
+ concat([$trace,"/owners.tsv"]),
+ concat([$trace,"/verified.json"]),
+ concat([$ordinary,"/entry.json"]),
+ concat([$ordinary,"/context.json"]),
+ concat([$ordinary,"/profile.json"]),
+ concat([$ordinary,"/result.json"]),
+ concat([$ordinary,"/owners.tsv"]),
+ concat([$ordinary,"/verified.json"]),
+ concat([$readback,"/ordered-trace.json"]),
+ concat([$readback,"/report.json"]),
+ concat([$readback,"/report.md"]),
+ concat([$readback,"/operation-costs.json"]),
+ concat([$readback,"/replay-inventory.json"]),
+ concat([$readback,"/replay/select-body.zst"]),
+ concat([$readback,"/replay/machine.json.zst"]),
+ concat([$readback,"/replay/select-body.o.zst"]),
+ "clock-boundaries.md",
+ "production-blobs.txt",
+ "reference-closure.json",
+ "full-row.jqz",
+ concat([$readback,"/reference-bindings.json"]),
+ concat([$readback,"/full-function.json"]),
+ concat([$readback,"/full-owner.tsv"]),
+ concat([$readback,"/final-return-brackets.json"]),
+ "storage/final.json",
+ "storage/account.sh",
+ "storage/collect.sh",
+ concat(["storage/",$storage_stage,"/primary-product-release.json"]),
+ concat(["storage/",$storage_stage,"/checked-collector.json"]),
+ "shared-files-comparison.json"
+],assert(root()[.].bytes>0,{missing:.})))
+| $receipt[0].delivery | each | index_by(.path)
+| where(assert(length(keys(.))==12 and all([
+ "handoff/plan.message",
+ "handoff/notifications/plan/01a1f063-a071-7603-b797-a927dcf66233/accepted.txt",
+ "handoff/notifications/plan/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt",
+ "handoff/first-attempt.message",
+ "handoff/notifications/first-attempt/01a1f063-a071-7603-b797-a927dcf66233/accepted.txt",
+ "handoff/notifications/first-attempt/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt",
+ "handoff/seventh-attempt.message",
+ "handoff/notifications/seventh-attempt/01a1f063-a071-7603-b797-a927dcf66233/accepted.txt",
+ "handoff/notifications/seventh-attempt/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt",
+ "handoff/comparisons-ready.message",
+ "handoff/notifications/comparisons-ready/01a1f063-a071-7603-b797-a927dcf66233/accepted.txt",
+ "handoff/notifications/comparisons-ready/01a1ed95-6d13-7532-803a-576eed555ef8/accepted.txt"
+],root()[concat([$packet,"/",.])].bytes>0),{reason:"required_delivery"}))
+| map(keys(.),root()[.])

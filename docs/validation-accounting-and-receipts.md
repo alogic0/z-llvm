@@ -1,0 +1,78 @@
+# Accounting and sealing a validation packet
+
+Use these commands in a new validation after its producing stages and review consumers have closed. The experiment owner still releases products, runs the native collector, records its exit/log/report path and constructs the candidate from the experiment's audited inventory. Keep the batch serialization lock around heavy stages. Give each command its own managed output and retention note.
+
+## Account for storage
+
+The following example assumes the producer group has a `readback-01` stage and a `storage/close-01` collector attempt. Run from the storage project root with Bash.
+
+```bash
+batch=local-state/validations/example/batch-01
+group=$batch/experiment-01
+out=$batch/storage-account-01
+expected_layouts=5  # From this example group's producer plan
+layouts=("$group"/*/checks.storage-layout.json)
+flock "$batch/runtime-serialization.lock" tools/run-validation \
+  --output-root "$out" checks account_validation_storage \
+  "$PWD" "$group/storage/close-01" "$group/readback-01/checks.storage-layout.json" \
+  "$PWD/$out/verified" "$expected_layouts" "${layouts[@]}"
+```
+
+Read `verified/final.json` after the managed command succeeds. The disposition includes the checked terminal collector, each removed root with its native report and journal action index, allocated file bytes, and the status and reason for each physically present root. A terminal integrity failure can leave an action ready with a null per-action reason. In that case use the checked terminal report and collector log for the reason. Pass the expected count and every layout in the intended scope exactly once. Paths in collector evidence and layout arguments are project-relative. The separate work directory must be new and its parent must exist. The command discovers reports from the group's stage launcher logs and storage attempt logs. If the experiment publishes a group-level summary, use the checked output of its successful attempt.
+
+For a single workspace released to automatic collection, the native observer waits for the matching completed apply report. Run the prebuilt validation tool outside the shared timing lock and the storage reader lease so that the collector can finish. Give it a fresh evidence directory under the observation owner.
+
+```bash
+"$account_tool" observe "$PWD" "$group/checks-01/checks.storage-layout.json" "$PWD/$out/observation"
+```
+
+Use an absolute path for the new observation directory. The observer limits the search to transactions newer than the managed stage start. Physical removal, a flushed journal and intermediate report states can occur separately. The observer publishes `removed.json` after exactly one completed apply report matches the root and the maintained layout, action, journal and allocation checks pass.
+
+## Publish and recheck a receipt
+
+For a new single-stage validation with `checks.json` and `verification.txt`, construct the candidate outside the packet and then publish it. Here `packet` is the completed managed stage. `out` is the planned managed publication stage. Run the inventory and projection inside the publication stage's existing managed launcher, where `ZLLVM_TEMP_ROOT` is defined.
+
+```bash
+packet=local-state/validations/example/batch-01/next-01
+policy="$PWD/tools/validation/future_validation"
+candidate="$ZLLVM_TEMP_ROOT/candidate.json"
+"$ZIG_FILE_AUDIT" scan "$PWD/$packet" --hash --max-depth 0 |
+  jqz -e --arg stage next-01 -f "$policy/construct-validation-result.jqz" > "$candidate"
+zig run -O ReleaseFast tools/publish_validation_receipt.zig -- \
+  publish "$PWD" "$packet" "$policy/validation-result.jqz" "$candidate" \
+  "$ZLLVM_RUN_ROOT/publication" --bind checks checks.json --arg stage next-01
+zig run -O ReleaseFast tools/publish_validation_receipt.zig -- \
+  recheck "$PWD" "$packet" "$policy/validation-result.jqz" "$candidate" \
+  "$ZLLVM_RUN_ROOT/recheck" --bind checks checks.json --arg stage next-01
+```
+
+Set `pipefail` in the enclosing launcher. The validation-result policy selects the two named members. Each experiment supplies its own construction and membership rules. The command hashes all declared members and checks the candidate twice under the packet directory lock. It publishes complete bytes without replacement, rereads the visible receipt and then creates `receipt.sha256` atomically. Readers requiring a finished publication use `recheck`. Repeating `publish` with the original candidate repairs an interruption between the two files. A conflicting receipt or digest fails. `verify` checks one candidate and returns its digest without writing into the packet, including for older packets that predate the digest sidecar.
+
+Policy input is the receipt. `$receipt[0]` also retains the original object across jqz pipeline stages. A successful policy emits exactly one array of additional project-relative identities within the packet. Ordinary `files` or `members` paths are packet-relative. The command checks path, byte count and SHA-256 for both sets. A binding such as `--bind report readback-01/report.json` requires the file to be a receipt member and provides `$report[0]` and `$report_path`. `--stage trace trace-01` checks the recorded launcher exit and managed result and adds the directory to `$finished`. `--closure storage.json OWNER` authenticates a member with the project's storage closure verifier and makes its name available in `$closed`.
+
+For a future Select.body packet using the same evidence contract as the saved seal, pass the completed candidate and this argument set to the same command:
+
+```bash
+publish "$PWD" "$group" "$policy/select-current.jqz" "$candidate" \
+  "$ZLLVM_RUN_ROOT/publication" \
+  --stage inputs inputs-01 --stage build build-01 --stage trace trace-01 \
+  --stage ordinary ordinary-01 --stage readback readback-01 --arg storage_stage close-01 \
+  --bind report readback-01/report.json --bind ledger storage/final.json
+```
+
+Use the actual stage names on retries. The policy verifies the required build, replay, storage and delivery members. Its declared roles and historical reference belong to that experiment. A successor with different fields or delivery recipients supplies its own named policy. The two original-packet policies describe the saved quoted scan and earlier Select.body evidence.
+
+## Poll a progress stream
+
+The emission owner decides whether a future producer adopts the reader. Two producer scripts establish its scope. The Select.body producer watches the first and seventh completed retry returns and its stage exit and delivery records. The developer Zig phase producer reads application reachability, object-byte and elapsed-time events. The reader handles the append-only event streams. Each producer owns its terminal conditions and delivery records. See the November 21 batch scripts `select-body-current-attempts-01/watch.sh` and `developer-zig-phase-breakdown-01/watch-checkpoints.sh`.
+
+The independent Select.body review has its own readiness condition. Its `select-body-current-attempts-review-01/resume-review.sh raw` waits for the aggregate-only stage's `verified.json`, acquires the batch lock, runs `read-final.sh` against both live products and resumes the existing reviewer thread. The registered review, product release and frozen measurements belong to their current owners.
+
+For a future producer, select `application-checkpoints.jqz` or `retry-checkpoints.jqz` according to the stream. A poll reads up to 256 KiB of newly appended data. Poll again to drain a backlog. Give the reader a stable state directory and use a fresh query-log directory under the managed temporary workspace for each call.
+
+```bash
+zig run -O ReleaseFast tools/poll_validation_progress.zig -- \
+  "$stream" "$policy/retry-checkpoints.jqz" "$state_dir" "$ZLLVM_TEMP_ROOT/poll-$poll_number"
+```
+
+The input stream must be append-only. The reader commits the byte offset, trailing partial line, occurrence counts and notifications in one atomic replacement of `progress.json`. Stream replacement, observed truncation and a changed policy require a new state directory. Consume `notifications` by stable checkpoint key. An existing delivery service can use that key with its per-recipient acceptance record. The application owner controls when elapsed-time notices remain eligible. The reader performs no external delivery.

@@ -1,0 +1,3 @@
+where(assert(.schema==1 and .options.hash_files,{reason:"expected_hashed_inventory"}))
+| {schema:"managed-validation-result-v1",stage:$stage,returncode:0,
+   files:map(filter(.entries,.metadata.kind=="file" and (.path=="checks.json" or .path=="verification.txt")),{path,bytes:.metadata.size,sha256})}

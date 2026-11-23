@@ -1,0 +1,6 @@
+where(.role=="application" and .operation=="emit")
+| [{key:"app-reachability",enabled:.reachability_marker_observed,record:.},
+   {key:"app-object-bytes",enabled:.output_bytes>0,record:.},
+   {key:"app-hour",enabled:.elapsed_ns>=3600000000000,record:.},
+   {key:"app-three-hours",enabled:.elapsed_ns>=10800000000000,record:.}]
+| each | where(.enabled) | {key,occurrence:1,record}

@@ -1,0 +1,3 @@
+where(.event=="retry_end")
+| [{key:"first-attempt",occurrence:1,record:.},{key:"seventh-attempt",occurrence:7,record:.}]
+| each

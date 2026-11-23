@@ -1,0 +1,12 @@
+where(assert(.schema=="zllvm-storage-cleanup-v1" and .mode=="apply" and
+    (.status=="complete" or .status=="failed") and
+    .removed==length(filter(.actions,.status=="removed")) and
+    .reclaimed_allocated_file_bytes==sum(map(filter(.actions,.status=="removed"),.reclaimed_file_bytes)), {reason:"invalid_terminal_report"}))
+| filter(.actions,.path==$root)
+| where(assert(length(.)==1, {reason:"held_action_count",root:$root}))
+| .[0]
+| where(assert(((.status=="skipped" and length(.reason? ?? "")>0) or
+    (.status=="ready" and .reason==null and $collector_exit>0)) and .producer==$layout and
+    .run_root==$evidence and .kind=="temporary_workspace" and (.reclaimed_file_bytes? ?? 0)==0,
+    {reason:"unproven_hold",root:$root}))
+| {root:.path,layout:$layout,present:true,status,reason,release_exit:$exit,release_log:$log}
