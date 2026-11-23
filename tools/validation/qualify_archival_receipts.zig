@@ -5,6 +5,25 @@ const u = rec.u;
 const j = u.json;
 const publish = @import("../publish_validation_receipt.zig");
 
+pub fn requireMounts(c: *u.Context, temporary: []const u8, project: []const u8) !void {
+    const info = try c.read("/proc/self/mountinfo");
+    var lines = std.mem.tokenizeScalar(u8, info, '\n');
+    var private_tmpfs = false;
+    var readonly_project = false;
+    while (lines.next()) |line| {
+        var fields = std.mem.tokenizeScalar(u8, line, ' ');
+        for (0..3) |_| _ = fields.next() orelse return error.InvalidMountInfo;
+        const root = fields.next() orelse return error.InvalidMountInfo;
+        const path = fields.next() orelse return error.InvalidMountInfo;
+        const options = fields.next() orelse return error.InvalidMountInfo;
+        const mode = options[0 .. std.mem.indexOfScalar(u8, options, ',') orelse options.len];
+        if (std.mem.eql(u8, path, temporary))
+            private_tmpfs = std.mem.eql(u8, mode, "rw") and std.mem.eql(u8, root, "/") and std.mem.indexOf(u8, line, " - tmpfs ") != null;
+        if (std.mem.eql(u8, path, project)) readonly_project = std.mem.eql(u8, mode, "ro");
+    }
+    if (!private_tmpfs or !readonly_project) return error.PrivateArchiveViewRequired;
+}
+
 fn copy(real: *rec.Records, fixture: *rec.Records, source: []const u8, target: []const u8) !void {
     const dest = try fixture.path(target);
     try fixture.c.mkdir(std.fs.path.dirname(dest).?);
@@ -139,15 +158,16 @@ pub fn check(real: *rec.Records, fixture: *rec.Records, rel: []const u8, policy:
     for ([_][]const u8{ "receipt.json", "receipt.sha256" }) |name| {
         if (fixture.identity(try c.fmt("{s}/{s}", .{ packet, name }))) |_| return error.ArchivePublished else |err| if (err != error.FileNotFound) return err;
     }
-    // Preserve the inspected trace copies in evidence before releasing scratch.
+    // Only identities leave the private mount. The original raw streams stay
+    // with their producing packet and the kernel releases this fixture view.
+    var traces = u.array(c.a);
     for (try j.arr(manifest, "files")) |member| {
         const path = try j.str(member, "path");
         if (!std.mem.eql(u8, std.fs.path.basename(path), "profile.events.jsonl")) continue;
-        const source = try fixture.path(try c.fmt("{s}/{s}", .{ packet, path }));
-        const kept = try c.join(&.{ fixture.work, packet, path });
-        try c.mkdir(std.fs.path.dirname(kept).?);
-        try c.write(kept, try rec.readAbsolute(c, source));
-        if (!j.eql(try rec.fileIdentity(c, kept, path), member)) return error.WrongRetainedTrace;
-        try std.Io.Dir.cwd().deleteFile(c.io, source);
+        const copy_path = try fixture.path(try c.fmt("{s}/{s}", .{ packet, path }));
+        const observed = try rec.fileIdentity(c, copy_path, path);
+        if (!j.eql(observed, member)) return error.WrongTraceIdentity;
+        try u.add(&traces, observed);
     }
+    try c.writeJson(try c.fmt("{s}/{s}-trace-identities.json", .{ fixture.work, packet }), traces);
 }

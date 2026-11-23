@@ -73,6 +73,10 @@ The two `*-original.jqz` policies are archival, verify-only rules for the indepe
 | `quoted-scan-original.jqz` | `0812db0cf45de243e7e2fb32f24e4a382fe5c1b996f9fa134c2d30c4879ff1c1` |
 | `select-attempts-original.jqz` | `e4f9fe298eb2f22099eb143fb80645e887a12f347d4914cac008d3d933b2065c` |
 
+The managed `qualify_validation_receipt` command runs the archive controls in a Docker tmpfs. It requires the local Alpine 3.19 image pinned in `tools/run-archival-fixture`, the pinned Zig installation, jqz and zig-file-audit. The original project and source are read-only mounts. Both historical and synthetic packet copies, including raw trace and layout filenames, exist in the private mount. Only commands, diagnostics, candidate receipts, identities and test results go to the stage evidence directory. Container paths beginning with `/results` refer to that directory.
+
+The managed host process holds a file lock throughout the run. A process in the container waits for its release and terminates the view if the owner exits. Each qualification first kills a fixture lock holder while both guarded filenames exist in tmpfs and checks the container's exit and removal. See `isolation/interruption.result`, `isolation/archive.result` and the corresponding mount records. The archive CLI commands against the genuine packets are in `saved/commands.json`. The negative CLI commands and their stderr are in `archive-controls/`.
+
 ## Poll a progress stream
 
 The emission owner decides whether a future producer adopts the reader. Two producer scripts establish its scope. The Select.body producer watches the first and seventh completed retry returns and its stage exit and delivery records. The developer Zig phase producer reads application reachability, object-byte and elapsed-time events. The reader handles the append-only event streams. Each producer owns its terminal conditions and delivery records. See the November 21 batch scripts `select-body-current-attempts-01/watch.sh` and `developer-zig-phase-breakdown-01/watch-checkpoints.sh`.
