@@ -74,4 +74,4 @@ where(assert(.schema=="current-select-body-sealed-v1" and .source==$report[0].so
       {reason:"required_delivery",event:.})))
 | map(keys(.),root()[.])
 # seal.sh hashes every message and applies test -s to each acceptance.
-| where(all(.,assert(matches(.path,"[.]message$") or .bytes>0,{reason:"empty_acceptance",path})))
+| where(all(.,assert(matches(.path,"\\.message$") or .bytes>0,{reason:"empty_acceptance",path})))
