@@ -15,6 +15,10 @@ Every agent working on z_llvm must read and follow the
   and preserve assertion diagnostics and tool exit codes. For a tool defect, follow the
   workflow in the owning repository. A verified workaround for a missing
   convenience feature lets independent project work continue.
+- Use Zig for project-written validation, profiling and one-off review checks.
+  Use `jqz` for report queries and `zig-file-audit` for file identities. This
+  applies to shell one-liners and work delegated to other agents. Do not invoke
+  Python scripts or inline Python for these tasks.
 
 ## Development storage
 
