@@ -4,12 +4,16 @@ where(assert(.schema=="select-retry-readback-receipt-v1" and .parent_sha256==$pa
  and $ledger_path==concat([$seal,"/storage/final.json"]) and $stage!=$seal
  and map(.members,.path)==[$checks_path,$layout_path,$readback_path,$cursor_path,$ledger_path],
  {reason:"retry_readback_inventory"}))
-| where(assert($checks[0].status=="finished" and $checks[0].returncode==0 and $checks[0].actual_returncode==0
+| where(assert($checks[0].status=="finished" and $checks[0].outcome=="completed" and $checks[0].returncode==0 and $checks[0].actual_returncode==0
+ and length($checks[0].argv)==10 and matches($checks[0].argv[4],"/tools/read_select_retries\\.zig$")
+ and $checks[0].argv[6]==$readback[0].parent_packet and $checks[0].argv[7]==$parent
+ and $checks[0].argv[8]==$readback[0].trace.path and $checks[0].argv[9]==$readback[0].ordinary_profile.path
  and $readback[0].schema=="select-retry-readback-v1" and $readback[0].parent_sha256==$parent
  and $readback[0].traced.terminal and $readback[0].ordinary.mode=="aggregate-only"
  and $readback[0].traced.total_elapsed_ns==sum(map($readback[0].traced.attempts,.elapsed_ns))
  and $cursor[0].offset==$readback[0].trace.bytes and $cursor[0].partial_hex==""
- and $cursor[0].source.policy_sha256==$rule_sha256,
+ and $cursor[0].source.policy_sha256==$rule_sha256
+ and $cursor[0].source.path==concat([$checks[0].storage_owner,"/",$readback[0].parent_packet,"/",$readback[0].trace.path]),
  {reason:"retry_readback_result"}))
 | where(assert($ledger[0].status=="physically_closed" and $ledger[0].checked_layouts==1
  and length($ledger[0].present_roots)==0 and length($ledger[0].removed_roots)==1

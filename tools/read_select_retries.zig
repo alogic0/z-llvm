@@ -5,6 +5,12 @@ const returns = @import("validation/select_retry_returns.zig");
 const u = rec.u;
 const j = u.json;
 
+fn traceMetadata(c: *u.Context, path: []const u8) !rec.audit.Metadata {
+    const dir = try rec.audit.openRoot(c.io, std.fs.path.dirname(path).?);
+    defer dir.close(c.io);
+    return rec.audit.child(c.a, dir, std.fs.path.basename(path));
+}
+
 fn checkedMember(r: *rec.Records, packet: []const u8, receipt: u.Value, member: []const u8) !u.Value {
     if (!rec.policy.relative(member)) return error.InvalidMember;
     const id = try rec.fileIdentity(r.c, try r.path(try r.c.fmt("{s}/{s}", .{ packet, member })), member);
@@ -36,14 +42,21 @@ pub fn main(init: std.process.Init) !void {
     const bytes = try r.read(receipt_path);
     if (!std.mem.eql(u8, try u.digestBytes(c.a, bytes), args[2])) return error.WrongParentReceipt;
     const receipt = (try j.parse(c.a, bytes)).value;
-    const trace = try checkedMember(&r, packet, receipt, args[3]);
-    const profile = try checkedMember(&r, packet, receipt, args[4]);
     const stream = try r.path(try c.fmt("{s}/{s}", .{ packet, args[3] }));
     const ordinary = try r.path(try c.fmt("{s}/{s}", .{ packet, args[4] }));
+    const before = try traceMetadata(&c, stream);
+    const trace = try checkedMember(&r, packet, receipt, args[3]);
+    const profile = try checkedMember(&r, packet, receipt, args[4]);
     const ordinary_dir = std.fs.path.dirname(ordinary).?;
-    if (std.mem.eql(u8, std.fs.path.dirname(stream).?, ordinary_dir) or
-        u.exists(c.io, try c.join(&.{ ordinary_dir, "profile.events.jsonl" }))) return error.ExpectedSeparateAggregateOnlyControl;
-    const control = (try j.parse(c.a, try r.filter("-e", "future_validation/select-retry-aggregate.jqz", &.{}, &.{ordinary}))).value;
+    if (std.mem.eql(u8, std.fs.path.dirname(stream).?, ordinary_dir)) return error.ExpectedSeparateAggregateOnlyControl;
+    if (traceMetadata(&c, try c.join(&.{ ordinary_dir, "profile.events.jsonl" }))) |_| {
+        return error.ExpectedSeparateAggregateOnlyControl;
+    } else |err| if (err != error.FileNotFound) return err;
+    const control_bytes = try rec.readAbsolute(&c, ordinary);
+    if (!j.is(try j.field(profile, "sha256"), try u.digestBytes(c.a, control_bytes))) return error.MemberIdentityMismatch;
+    const snapshot = try c.join(&.{ tmp, "ordinary-profile.json" });
+    try u.files.writeAtomic(c.io, .{ .path = snapshot, .replace = false }, &.{control_bytes});
+    const control = (try j.parse(c.a, try r.filter("-e", "future_validation/select-retry-aggregate.jqz", &.{}, &.{snapshot}))).value;
     const rule = try r.rule("future_validation/select-retry-events.jqz");
     const cursor = try c.join(&.{ out, "progress.json" });
     const length = try j.integer(try j.field(trace, "bytes"));
@@ -57,7 +70,11 @@ pub fn main(init: std.process.Init) !void {
         if (next <= offset or next > length) return error.WrongProgressOffset;
         offset = next;
     }
-    if (!j.is(try j.field(state, "partial_hex"), "") or !j.is(try j.field(try j.field(state, "source"), "path"), stream)) return error.IncompleteCursor;
+    const source = try j.field(state, "source");
+    if (!before.eql(try traceMetadata(&c, stream)) or
+        try j.integer(try j.field(source, "inode")) != before.inode or
+        try j.integer(try j.field(source, "device")) != before.device) return error.ChangedTrace;
+    if (!j.is(try j.field(state, "partial_hex"), "") or !j.is(try j.field(source, "path"), stream)) return error.IncompleteCursor;
     const summary = try returns.summarize(c.a, state);
     if (!summary.terminal) return error.IncompleteTrace;
     _ = try checkedMember(&r, packet, receipt, args[3]);

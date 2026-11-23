@@ -6,5 +6,8 @@ where(assert(.schema=="compilation-events-v1" and
     (.event=="legalizer_end" and .details.outcome=="rewritten") or
     .event=="retry_begin" or .event=="retry_end" or
     (.event=="retry_point" and (.details.name=="inspection_refusal" or .details.name=="block_entry_refusal" or
-      .details.name=="instruction_refusal" or .details.name=="terminator_refusal")))
+      .details.name=="instruction_refusal" or .details.name=="terminator_refusal" or .details.name=="cfg_refusal")))
+| where(assert((.event=="profile_end" and .function==null) or
+    (.event!="profile_end" and .function=="codegen.aarch64.Select.body"),
+    {reason:"wrong_checkpoint_owner",event,sequence}))
 | {key:tojson(.sequence),occurrence:1,record:{sequence,event,details}}

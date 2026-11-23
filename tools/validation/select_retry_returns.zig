@@ -59,8 +59,9 @@ pub fn summarize(a: std.mem.Allocator, state: u.Value) !Summary {
             refusal = .null;
         } else if (j.is(kind, "retry_point")) {
             if (begin == null) return error.RefusalOutsideRetry;
-            // The specific instruction/block refusal precedes the enclosing CFG refusal.
-            if (refusal == .null) refusal = try j.field(detail, "observation");
+            // Use the CFG boundary as a fallback for retries without a more specific refusal.
+            if (refusal == .null or !j.is(try j.field(detail, "name"), "cfg_refusal"))
+                refusal = try j.field(detail, "observation");
         } else if (j.is(kind, "retry_end")) {
             const start = begin orelse return error.ReturnWithoutBegin;
             const proposed = rewrite orelse return error.MissingProposedRewrite;
