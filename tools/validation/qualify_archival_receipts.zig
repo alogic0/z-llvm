@@ -11,9 +11,49 @@ fn copy(real: *rec.Records, fixture: *rec.Records, source: []const u8, target: [
     try fixture.c.write(dest, try real.read(source));
 }
 
-fn expectRejection(r: *rec.Records, mode: publish.Mode, packet: []const u8, policy: []const u8, candidate: []const u8, bindings: []const []const u8) !void {
-    if (publish.run(r, mode, packet, policy, candidate, bindings)) |_| return error.ArchiveControlAccepted else |err| if (err != error.ValidationFailed) return err;
-    const stderr = try r.c.read(try r.c.fmt("{s}/query-{d}.stderr", .{ r.work, r.sequence }));
+const PacketCli = struct {
+    r: *rec.Records,
+    packet: []const u8,
+    policy: []const u8,
+    bindings: []const []const u8,
+
+    // The public command creates its own work directory for each invocation.
+    fn run(cli: PacketCli, label: []const u8, mode: publish.Mode, candidate: []const u8, expected_error: ?anyerror) ![]const u8 {
+        const c = cli.r.c;
+        const work = try c.fmt("{s}/{s}-{s}", .{ cli.r.work, std.fs.path.basename(cli.packet), label });
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.appendSlice(c.a, &.{
+            c.env.get("ZIG") orelse "zig",                                    "run",      "-O",           "ReleaseFast",
+            try c.join(&.{ c.root, "tools/publish_validation_receipt.zig" }), "--",       @tagName(mode), cli.r.project,
+            cli.packet,                                                       cli.policy, candidate,      work,
+        });
+        try argv.appendSlice(c.a, cli.bindings);
+        const result = try cli.r.runner.run(argv.items, work, &c.env, .{});
+        const expected_code: i64 = if (expected_error == null) 0 else 1;
+        if (!result.completed or result.code != expected_code) return c.fail("archive CLI expected exit {d}, got {d}: {s}", .{ expected_code, result.code, work });
+        const stdout = try c.read(try c.fmt("{s}.stdout", .{work}));
+        if (expected_error) |err| {
+            const stderr = try c.read(try c.fmt("{s}.stderr", .{work}));
+            const message = try c.fmt("error: {s}", .{@errorName(err)});
+            if (stdout.len != 0 or std.mem.indexOf(u8, stderr, message) == null) return error.WrongArchiveCliFailure;
+        } else {
+            const digest = try u.digestBytes(c.a, try rec.readAbsolute(c, candidate));
+            if (!std.mem.eql(u8, stdout, try c.fmt("{s}\n", .{digest}))) return error.WrongArchiveCliDigest;
+        }
+        return work;
+    }
+};
+
+pub fn verifyOriginal(real: *rec.Records, packet: []const u8, policy: []const u8, candidate: []const u8, bindings: []const []const u8) ![]const u8 {
+    const cli = PacketCli{ .r = real, .packet = packet, .policy = policy, .bindings = bindings };
+    const work = try cli.run("verify", .verify, candidate, null);
+    return real.c.read(try real.c.fmt("{s}.stdout", .{work}));
+}
+
+fn expectRejection(cli: PacketCli, label: []const u8, mode: publish.Mode, candidate: []const u8) !void {
+    const work = try cli.run(label, mode, candidate, error.ValidationFailed);
+    const r = cli.r;
+    const stderr = try r.c.read(try r.c.join(&.{ work, "query-1.stderr" }));
     const detail = try j.field((try j.parse(r.c.a, stderr)).value, "detail");
     const digest = try u.digestBytes(r.c.a, try rec.readAbsolute(r.c, candidate));
     if (!j.is(try j.field(detail, "reason"), "archival_receipt") or
@@ -44,23 +84,29 @@ pub fn check(real: *rec.Records, fixture: *rec.Records, rel: []const u8, policy:
 
     const candidate = try c.join(&.{ fixture.work, try c.fmt("{s}-original.json", .{packet}) });
     try c.write(candidate, raw);
-    _ = try publish.run(fixture, .verify, packet, policy, candidate, bindings);
-    try expectRejection(fixture, .publish, packet, policy, candidate, bindings);
-    try expectRejection(fixture, .recheck, packet, policy, candidate, bindings);
+    const cli = PacketCli{ .r = fixture, .packet = packet, .policy = policy, .bindings = bindings };
+    _ = try cli.run("exact", .verify, candidate, null);
+    try expectRejection(cli, "publish", .publish, candidate);
+    try expectRejection(cli, "recheck", .recheck, candidate);
     for ([_][]const u8{ "receipt_mode", "receipt_sha256" }) |key| {
         var spoof: std.ArrayList([]const u8) = .empty;
         try spoof.appendSlice(c.a, bindings);
         try spoof.appendSlice(c.a, &.{ "--arg", key, "forged" });
-        if (publish.run(fixture, .verify, packet, policy, candidate, spoof.items)) |_| return error.TrustedBindingOverridden else |err| if (err != error.DuplicateBinding) return err;
+        var spoofed_cli = cli;
+        spoofed_cli.bindings = spoof.items;
+        _ = try spoofed_cli.run(key, .verify, candidate, error.DuplicateBinding);
     }
     const spacing = try c.join(&.{ fixture.work, try c.fmt("{s}-reserialized.json", .{packet}) });
     try c.write(spacing, try c.fmt(" {s}", .{raw}));
-    try expectRejection(fixture, .verify, packet, policy, spacing, bindings);
+    try expectRejection(cli, "changed-bytes", .verify, spacing);
 
+    const marker = try fixture.path(try c.fmt("{s}/launcher.exit", .{packet}));
+    const original_marker = try rec.readAbsolute(c, marker);
+    if (!std.mem.eql(u8, original_marker, "0\n")) return error.UnexpectedOriginalLauncher;
+    try c.write(marker, "1\n");
+    _ = try cli.run("exact-with-failed-member", .verify, candidate, error.MemberDigestMismatch);
     var changed = try u.toValue(c.a, manifest);
     if (closure_owner != null) {
-        const marker = try fixture.path(try c.fmt("{s}/launcher.exit", .{packet}));
-        try c.write(marker, "1\n");
         try c.write(try c.join(&.{ fixture.work, "quoted-launcher.exit" }), try rec.readAbsolute(c, marker));
         for (try j.arr(changed, "files")) |*member| {
             if (j.is(try j.field(member.*, "path"), "launcher.exit")) {
@@ -70,8 +116,9 @@ pub fn check(real: *rec.Records, fixture: *rec.Records, rel: []const u8, policy:
         } else return error.MissingOriginalLauncher;
         const fail_marker = try c.join(&.{ fixture.work, "quoted-failed-launcher.json" });
         try c.writeJson(fail_marker, changed);
-        try expectRejection(fixture, .verify, packet, policy, fail_marker, bindings);
+        try expectRejection(cli, "failed-launcher", .verify, fail_marker);
     } else {
+        try c.write(marker, original_marker);
         var files = try j.field(changed, "files");
         for (files.array.items, 0..) |member, i| {
             if (j.is(try j.field(member, "path"), "launcher.exit")) {
@@ -82,12 +129,12 @@ pub fn check(real: *rec.Records, fixture: *rec.Records, rel: []const u8, policy:
         try u.put(c.a, &changed, "files", files);
         const omitted = try c.join(&.{ fixture.work, "select-missing-launcher.json" });
         try c.writeJson(omitted, changed);
-        try expectRejection(fixture, .verify, packet, policy, omitted, bindings);
+        try expectRejection(cli, "omitted-launcher", .verify, omitted);
         var count = try u.toValue(c.a, manifest);
         try u.put(c.a, &count, "commands", u.n(1 + try j.integer(try j.field(count, "commands"))));
         const wrong_count = try c.join(&.{ fixture.work, "select-wrong-command-count.json" });
         try c.writeJson(wrong_count, count);
-        try expectRejection(fixture, .verify, packet, policy, wrong_count, bindings);
+        try expectRejection(cli, "incremented-count", .verify, wrong_count);
     }
     for ([_][]const u8{ "receipt.json", "receipt.sha256" }) |name| {
         if (fixture.identity(try c.fmt("{s}/{s}", .{ packet, name }))) |_| return error.ArchivePublished else |err| if (err != error.FileNotFound) return err;

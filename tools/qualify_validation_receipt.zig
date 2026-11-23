@@ -2,6 +2,7 @@ const std = @import("std");
 const rec = @import("validation/future_records.zig");
 const u = rec.u;
 const publish = @import("publish_validation_receipt.zig");
+const archival = @import("validation/qualify_archival_receipts.zig");
 
 const bindings: []const []const u8 = &.{ "--bind", "checks", "checks.json", "--bind", "storage", "storage.json", "--bind", "ids", "identities.json", "--bind", "summary", "summary.json" };
 const small_bindings: []const []const u8 = &.{ "--bind", "checks", "checks.json", "--arg", "stage", "next-01" };
@@ -29,11 +30,11 @@ pub fn main(init: std.process.Init) !void {
         const owner = if (i == 0) try c.fmt("{s}/storage/fixed-input-quoted-scan-closure-01", .{args[2]}) else null;
         if (owner) |path| try options.appendSlice(c.a, &.{ "--closure", "storage.json", path });
         const rule = try real.rule(try c.fmt("future_validation/{s}", .{profile}));
-        const hash = try publish.run(&real, .verify, rel, rule, file, options.items);
+        const hash = try archival.verifyOriginal(&real, rel, rule, file, options.items);
         try c.write(try c.join(&.{ real.work, try c.fmt("{s}.sha256", .{stage}) }), hash);
-        try @import("validation/qualify_archival_receipts.zig").check(&real, &archive, rel, rule, options.items, owner);
+        try archival.check(&real, &archive, rel, rule, options.items, owner);
     }
-    try c.write(try c.join(&.{ archive.work, "qualification.txt" }), "Both frozen receipts verified. Each archival policy rejected publish, recheck, changed raw bytes and binding overrides. The quoted launcher failure, omitted Select.body launcher.exit and changed command count failed with their computed digests. No fixture receipt or sidecar was published.\n");
+    try c.write(try c.join(&.{ archive.work, "qualification.txt" }), "The public CLI verified both frozen receipts and their members. For each policy, publish, recheck, changed receipt bytes and binding overrides failed. Changing a launcher member while preserving the exact receipt failed with MemberDigestMismatch. The recomputed quoted failure-marker inventory, omitted Select.body launcher.exit and incremented command count each failed with archival_receipt. Neither isolated packet acquired a receipt or sidecar.\n");
     const dir = try c.join(&.{ tmp, "packet" });
     try c.mkdir(dir);
     var r = try rec.Records.init(&c, tmp, try c.join(&.{ out, "fixtures" }));
