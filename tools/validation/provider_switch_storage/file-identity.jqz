@@ -1,0 +1,9 @@
+# Require one native file observation and the directory it was read from.
+where(assert(.schema == 1 and .root == $dir and .options.hash_files == true
+    and .options.max_depth == 0 and length(.entries) == 2
+    and any(.entries, .path == "." and .metadata.kind == "directory"),
+    {reason: "unexpected_audit_scope", directory: $dir, expected_file: $name}))
+| .entries | each | where(.path != ".")
+| where(assert(.path == $name and .metadata.kind == "file" and matches(.sha256, "^[a-f0-9]{64}$"),
+    {reason: "missing_audited_file", expected: $name, actual: .path}))
+| .sha256

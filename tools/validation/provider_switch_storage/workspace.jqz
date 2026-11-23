@@ -1,0 +1,22 @@
+# The CLI derives the canonical evidence, key and root from the supplied path.
+where(assert(length($layout) == 1 and $layout[0].schema == "zllvm-storage-workspace-v1"
+    and $layout[0].evidence_root == $evidence and $layout[0].key == $key
+    and $layout[0].temporary_root == $root, {reason: "layout_scope", layout: $producer, expected: $root}))
+| where(assert(.schema == "zllvm-storage-cleanup-v1" and .mode == "apply"
+    and .status == "complete" and .current_integrity_verified == true,
+    {reason: "ineligible_report", path: $report, mode, status, current_integrity_verified}))
+| where(assert(.removed == length(filter(.actions, .status == "removed"))
+    and .reclaimed_allocated_file_bytes == sum(map(filter(.actions, .status == "removed"), .reclaimed_file_bytes)),
+    {reason: "report_totals", path: $report, removed, reclaimed_allocated_file_bytes}))
+| .actions | each | where(.path == $root)
+| where(assert(.producer == $producer and .run_root == $evidence and .kind == "temporary_workspace"
+    and .metadata.kind == "directory" and .measured == true and .status == "removed"
+    and .reason == null, {reason: "ineligible_action", report: $report, action: $index, path, producer, kind, status}))
+| where(assert(matches(tojson(.allocated_bytes), "^(0|[1-9][0-9]*)$")
+    and matches(tojson(.file_count), "^(0|[1-9][0-9]*)$") and .reclaimed_file_bytes == .allocated_bytes,
+    {reason: "allocation_mismatch", action: $index, path, allocated_bytes, reclaimed_file_bytes, file_count}))
+| where(assert(filter(.retained, .path == $producer) == [{path: $producer, sha256: $layout_hash}],
+    {reason: "layout_not_bound", path: $producer, expected: $layout_hash}))
+| {root: $root, present: false, layout: $producer, layout_sha256: $layout_hash,
+   report: $report, report_sha256: $report_hash, journal: $journal_path, journal_sha256: $journal_hash,
+   action: $index, reclaimed_allocated_file_bytes: .reclaimed_file_bytes, files: .file_count}

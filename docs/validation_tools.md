@@ -482,6 +482,25 @@ explicit selection to nested programs/native consumers and records their actual
 build identities. Separate prefixes retain each requested compiler build mode
 and the required Debug/ReleaseSafe coverage.
 
+## Replaying the fixed-address provider switch experiment
+
+Use `tools/run-provider-switch MODE FRESH_RUN INPUT SHA256` with the pinned
+Zig and the archived x86-64 G3 switch experiment. Create a fresh managed run
+directory containing its `retention.md`. The launcher takes the batch timing
+lock. Each invocation records its command line and tool identities.
+
+| Mode | Input and expected SHA-256 | Result |
+| --- | --- | --- |
+| `link` | Qualified switch input manifest and its digest | Zig prepares the bounded verifier objects, the project Runner invokes GNU as and ld, and Zig checks the resulting executable against the original at the fixed address. See `link/proof.json` and `commands.json`. |
+| `measure` | Same manifest and digest | Runs the native link proof and the alternating two-workload experiment, preserving raw command clocks, counters and output identities. |
+| `report` | Saved measurement directory and the digest of its `completed.json` | Recomputes all paired results from the saved child clocks and raw perf files. Checks the command order, both canonical objects and owners, and the original summaries. Writes `perf-readback.json` under the fresh run. |
+
+Pass each collected layout and its exact native report to
+`tools/validation/provider_switch_storage/verify PROJECT_ROOT LAYOUT REPORT [LAYOUT REPORT ...]`.
+This verifies physical absence and joins the indexed report actions to their
+removal journal records. Supply `ZIG_FILE_AUDIT` if the CLI is outside
+`PATH`. Historical runs retain their original command and tool records.
+
 ## Selecting and retaining validation compilers
 
 Prepare one required compiler mode with a separate install prefix:

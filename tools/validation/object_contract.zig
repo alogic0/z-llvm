@@ -1,37 +1,44 @@
 //! Stable ELF contents across relocatable linker repacking, with checked byte ranges.
 const std = @import("std");
 const u = @import("common.zig");
-const Section = struct { name: u32, kind: u32, flags: u64, offset: u64, size: u64, link: u32, info: u32, entry: u64 };
-const Elf = struct {
+pub const Section = struct { name: u32, kind: u32, flags: u64, address: u64, offset: u64, size: u64, link: u32, info: u32, entry: u64 };
+pub const Elf = struct {
     data: []const u8,
-    fn bytes(elf: Elf, offset: u64, size: u64) ![]const u8 {
+    pub fn bytes(elf: Elf, offset: u64, size: u64) ![]const u8 {
         if (offset > elf.data.len or size > elf.data.len - offset) return error.InvalidElfBounds;
         return elf.data[@intCast(offset)..@intCast(offset + size)];
     }
     fn int(elf: Elf, comptime T: type, offset: u64) !T {
         return std.mem.readInt(T, (try elf.bytes(offset, @sizeOf(T)))[0..@sizeOf(T)], .little);
     }
-    fn payload(elf: Elf, section: Section) ![]const u8 {
+    pub fn read(elf: Elf, comptime T: type, offset: u64) !T {
+        const raw = try elf.bytes(offset, @sizeOf(T));
+        var value = std.mem.bytesToValue(T, raw[0..@sizeOf(T)]);
+        if (@import("builtin").cpu.arch.endian() == .big) std.mem.byteSwap(T, &value);
+        return value;
+    }
+    pub fn payload(elf: Elf, section: Section) ![]const u8 {
         return elf.bytes(section.offset, section.size);
     }
 };
-fn string(table: []const u8, offset: u32) ![]const u8 {
+pub fn string(table: []const u8, offset: u32) ![]const u8 {
     if (offset >= table.len) return error.InvalidElfString;
     const rest = table[offset..];
     const end = std.mem.indexOfScalar(u8, rest, 0) orelse return error.InvalidElfString;
     if (!std.unicode.utf8ValidateSlice(rest[0..end])) return error.InvalidElfString;
     return rest[0..end];
 }
-fn sections(a: std.mem.Allocator, elf: Elf) ![]Section {
+pub fn sections(a: std.mem.Allocator, elf: Elf) ![]Section {
     if (elf.data.len < 64 or !std.mem.eql(u8, elf.data[0..6], "\x7fELF\x02\x01")) return error.ExpectedElf64LittleEndian;
     const offset = try elf.int(u64, 40);
     const count = try elf.int(u16, 60);
     if (try elf.int(u16, 58) != 64 or count == 0) return error.UnsupportedElfSectionTable;
     _ = try elf.bytes(offset, @as(u64, count) * 64);
     const result = try a.alloc(Section, count);
+    errdefer a.free(result);
     for (result, 0..) |*section, i| {
-        const at = offset + i * 64;
-        section.* = .{ .name = try elf.int(u32, at), .kind = try elf.int(u32, at + 4), .flags = try elf.int(u64, at + 8), .offset = try elf.int(u64, at + 24), .size = try elf.int(u64, at + 32), .link = try elf.int(u32, at + 40), .info = try elf.int(u32, at + 44), .entry = try elf.int(u64, at + 56) };
+        const header = try elf.read(std.elf.Elf64.Shdr, offset + i * @sizeOf(std.elf.Elf64.Shdr));
+        section.* = .{ .name = header.name, .kind = @backingInt(header.type), .flags = @bitCast(header.flags), .address = header.addr, .offset = header.offset, .size = header.size, .link = header.link, .info = header.info, .entry = header.entsize };
         if (section.kind != 8) _ = try elf.payload(section.*);
     }
     return result;

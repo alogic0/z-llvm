@@ -1,0 +1,3 @@
+where(assert(length(.) > 0 and length(unique(map(., .root))) == length(.),
+    {reason: "duplicate_or_empty_workspace_set", roots: map(., .root)}))
+| {stages: ., total_scoped_allocated_file_bytes: sum(map(., .reclaimed_allocated_file_bytes))}

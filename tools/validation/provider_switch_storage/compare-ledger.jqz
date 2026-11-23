@@ -1,0 +1,8 @@
+# --slurpfile previous historical-storage.json; input is the freshly verified ledger.
+where(assert(length($previous) == 1 and .total_scoped_allocated_file_bytes == $previous[0].total_scoped_allocated_file_bytes,
+    {reason: "scoped_total_mismatch", expected: $previous[0].total_scoped_allocated_file_bytes,
+     observed: .total_scoped_allocated_file_bytes}))
+| {expected: sort_by(map(keys($previous[0].stages), $previous[0].stages[.]), .root),
+   observed: sort_by(map(.stages, {root, present, report, report_sha256, journal, journal_sha256,
+       action, reclaimed_allocated_file_bytes, files}), .root)}
+| assert(.expected == .observed, {reason: "scoped_ledger_mismatch", expected: .expected, observed: .observed})

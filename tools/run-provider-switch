@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 4 || ! $1 =~ ^(link|measure|report)$ || ! $4 =~ ^[a-f0-9]{64}$ ]]; then
+    echo 'usage: run-provider-switch link|measure|report FRESH_RUN INPUT SHA256' >&2
+    exit 2
+fi
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+run=$(realpath -e -- "$2")
+input=$(realpath -e -- "$3")
+batch=$repo/local-state/validations/zig-object-emission-20261121/batch-01
+exec 8<"$batch/runtime-serialization.lock"
+flock -x 8
+[[ $run == "$repo"/local-state/validations/* && -f $run/retention.md ]]
+shopt -s dotglob nullglob
+members=("$run"/*)
+if [[ ${#members[@]} != 1 ]]; then echo 'Use a fresh run containing only retention.md' >&2; exit 1; fi
+export ZIG
+ZIG=$(realpath -e -- "$(command -v "${ZIG:-zig}")")
+exec "$repo/tools/run-validation" --output-root "$run" checks --command \
+    "$repo/tools/validation/provider_switch_run.sh" "$1" "$input" "$4"

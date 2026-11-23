@@ -1,0 +1,5 @@
+# Parse each physical actions.jsonl line independently with --ndjson -s.
+filter(., .action == $row.action and .phase == "removed")
+| assert(length(.) == 1 and .[0].reclaimed_file_bytes == $row.reclaimed_allocated_file_bytes,
+    {reason: "removal_journal_mismatch", path: $row.journal, action: $row.action,
+     expected_bytes: $row.reclaimed_allocated_file_bytes, observed: .})
