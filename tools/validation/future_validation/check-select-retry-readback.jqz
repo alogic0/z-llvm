@@ -1,0 +1,10 @@
+where(assert(.traced.terminal and length(.traced.attempts)==8 and
+  map(.traced.attempts,{ordinal,iteration,stage,rewrite_sequence,begin_sequence,end_sequence,outcome,error_name,elapsed_ns})==
+  map($ordered[0].attempts,{ordinal,iteration,stage,rewrite_sequence,begin_sequence,end_sequence,outcome,error_name,elapsed_ns})
+  and map(.traced.attempts,.refusal)==map($report[0].attempts,.refusal)
+  and .traced.attempts[0].end_sequence==128 and .traced.attempts[6].end_sequence==1764
+  and .traced.total_elapsed_ns==$ordered[0].all_original_ns and .traced.total_elapsed_ns==3758397829439
+  and .trace.sha256==$ordered[0].events_sha256 and .ordinary.mode=="aggregate-only"
+  and .ordinary.original_form_ns==3803043619459 and .ordinary.retries==8,
+  {reason:"sealed_select_retry_oracle"}))
+| true
