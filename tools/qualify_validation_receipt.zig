@@ -41,8 +41,13 @@ pub fn main(init: std.process.Init) !void {
     try c.mkdir(select_packet);
     var select_fixture = try rec.Records.init(&c, select_packet, try c.join(&.{ out, "select-policy" }));
     const seal = try c.fmt("{s}/select-body-current-attempts-01/seal.sh", .{args[2]});
-    try c.writeJson(try c.join(&.{ select_packet, "producer-identity.json" }), try real.identity(seal));
-    try @import("validation/qualify_select_receipt.zig").check(&select_fixture, try real.read(seal));
+    const seal_bytes = try real.read(seal);
+    try c.writeJson(try c.join(&.{ select_packet, "producer-identity.json" }), .{
+        .path = seal,
+        .bytes = seal_bytes.len,
+        .sha256 = try u.digestBytes(c.a, seal_bytes),
+    });
+    try @import("validation/qualify_select_receipt.zig").check(&select_fixture, seal_bytes);
     const policy = try r.rule("future_validation/validation-result.jqz");
     const cand = try c.join(&.{ tmp, "candidate.json" });
     const member = try r.path("packet/verification.txt");
