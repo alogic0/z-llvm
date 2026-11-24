@@ -1,5 +1,12 @@
 # Next steps
 
+**Next x86_64 experiment.** Test an early return in `liveRegisterValueName`
+when the selector's physical binding counts are active and all zero, and it
+has no address dependencies. On the saved `Select.body`, 4,216 searches met
+those conditions and examined 117,275,345 entries without finding a register
+to spill. Compare block-lowering and selection times in alternating runs and
+check retry outcomes and emitted bytes. [Block-lowering measurements](evidence/select_body_block_lowering_20261124.md)
+
 **Completed November 24, 2026.** Incremental Select.body liveness is adopted.
 Two alternating pairs on the saved function reduced complete liveness time by
 98.03% and selection time by 44.69%. Live sets, pressure, retry outcomes and
@@ -11,26 +18,14 @@ validation and storage closure; see the
 time by 83.24% on the 127-byte driver and 70.48% on the original mixed-length
 driver. The 16-byte control passed. [Measurements and code size](evidence/loop_and_bounded_memset_20261118.md#november-24-follow-up-for-medium-fills)
 
-**Proposed November 20, 2026.** Test whether an unchanged G3 helper
-reproduces the `pointer_constants.ll` slowdown and whether skipping a
-lookup on functions with zero stack allocations brings each affected
-command under its 120-second deadline.
-
-- **Baseline.** Use the same verified G2 SDK to build unchanged and patched
-  G3 helpers. Published G2 is a separate control. Its direct and ReleaseFast
-  object and selection-owner manifest commands each took over 200 seconds.
-  [Profile and command timings](plans/2026-11-20-x86_64-pointer-constants-compile-time.md#what-the-profile-shows)
-- **Experiment.** The Implementer will skip the byte-GEP lookup only when
-  the entire function has zero `alloca` instructions, including ones marked
-  removed. Compare the whole fixture and its 16 body/probe pairs. Require
-  matching object and manifest bytes and 10,240 matching native observations
-  per route, plus selector Tier 2. [Experiment and controls](plans/2026-11-20-x86_64-pointer-constants-compile-time.md#experiment-and-decision)
-- **Decision.** If unchanged G3 consistently passes all four deadlines,
-  report the paired timings and stop. If its times straddle the deadline,
-  repeat the focused runs. The Reviewer advances to cold builds of `z_llvm`
-  and then Zig only when the same baseline command reproducibly overruns,
-  the correctness checks pass, and all four candidate commands finish under
-  120 seconds in each of three consecutive rounds. [Cold-build decision](plans/2026-11-20-x86_64-pointer-constants-compile-time.md#when-to-run-cold-builds)
+**Pointer-constants experiment completed November 21, 2026.** Skipping the
+lookup on functions with no stack allocations cut median direct-object time
+for `pointer_constants.ll` from 195.196 s to 15.937 s. The patched G3 helper
+met the 120-second deadline in all 12 focused runs. Objects, selection owners
+and native results matched, and selector Tier 2 passed. All four cold
+ReleaseFast builds passed. In one comparison per project on a shared host,
+the patched helper took 4.89% longer to build `z_llvm` and 4.72% longer to
+build Zig. [Experiment plan](plans/2026-11-20-x86_64-pointer-constants-compile-time.md)
 
 Completed work includes the [LLVM-free toolchain](plans/2026-11-19-x86_64-releasefast-llvm-dependency-removal.md),
 [loop register allocation](plans/2026-11-18-loop-register-residency.md) and
