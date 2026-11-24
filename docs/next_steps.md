@@ -1,5 +1,12 @@
 # Next steps
 
+**Completed November 24, 2026.** Incremental Select.body liveness is adopted.
+Two alternating pairs on the saved function reduced complete liveness time by
+98.03% and selection time by 44.69%. Live sets, pressure, retry outcomes and
+output bytes were unchanged. Independent review accepted all required
+validation and storage closure; see the
+[liveness plan](plans/2026-11-23-select-body-liveness.md).
+
 **Proposed November 20, 2026.** Test whether an unchanged G3 helper
 reproduces the `pointer_constants.ll` slowdown and whether skipping a
 lookup on functions with zero stack allocations brings each affected

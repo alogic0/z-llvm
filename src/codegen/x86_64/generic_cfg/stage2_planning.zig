@@ -266,30 +266,45 @@ fn buildStageTwoLivenessWithGraph(allocator: std.mem.Allocator, function: ir.Fun
     defer pending.deinit(allocator);
     try pending.ensureTotalCapacity(allocator, blocks.items.len);
     for (0..blocks.items.len) |index| pending.appendAssumeCapacity(index);
-    var next_live_out = NameSet.init(allocator);
-    defer next_live_out.deinit();
-    var next_live_in = NameSet.init(allocator);
-    defer next_live_in.deinit();
+
+    // Within this solve the graph, uses, defs and PHI contributions are fixed.
+    // Keep the accumulated sets and send each new live-in name to predecessors
+    // once, instead of rebuilding successor unions every time a block changes.
+    const incoming_changes = try allocator.alloc(std.ArrayList([]const u8), blocks.items.len);
+    defer allocator.free(incoming_changes);
+    @memset(incoming_changes, .empty);
+    defer for (incoming_changes) |*changes| changes.deinit(allocator);
+    for (blocks.items, incoming_changes) |*block, *changes| {
+        try unionSet(&block.live_out, block.phi_out);
+        try unionSet(&block.live_in, block.uses);
+        var phi_names = block.phi_out.keyIterator();
+        while (phi_names.next()) |name| {
+            if (!block.defs.contains(name.*)) try block.live_in.put(name.*, {});
+        }
+        var names = block.live_in.keyIterator();
+        while (names.next()) |name| try changes.append(allocator, name.*);
+    }
     while (pending.pop()) |index| {
         queued[index] = false;
-        next_live_out.clearRetainingCapacity();
-        try unionSet(&next_live_out, blocks.items[index].phi_out);
-        for (graph.successors(index)) |successor|
-            try unionSet(&next_live_out, blocks.items[successor].live_in);
-        next_live_in.clearRetainingCapacity();
-        try unionSet(&next_live_in, next_live_out);
-        var def_it = blocks.items[index].defs.iterator();
-        while (def_it.next()) |entry| _ = next_live_in.remove(entry.key_ptr.*);
-        try unionSet(&next_live_in, blocks.items[index].uses);
-        _ = try replaceSet(&blocks.items[index].live_out, next_live_out);
-        // Only live_in affects predecessors. The queue has at most one entry
-        // per block, including self loops, so its original capacity suffices.
-        if (try replaceSet(&blocks.items[index].live_in, next_live_in)) {
-            for (graph.predecessors(index)) |predecessor| if (!queued[predecessor]) {
-                queued[predecessor] = true;
-                pending.appendAssumeCapacity(predecessor);
-            };
+        for (graph.predecessors(index)) |predecessor| {
+            const block = &blocks.items[predecessor];
+            for (incoming_changes[index].items) |name| {
+                if ((try block.live_out.getOrPut(name)).found_existing) continue;
+                // A self-edge still needs its OUT contribution, but every
+                // consumed name is already in its IN. Avoid mutating the
+                // source batch (and invalidating its slice) while traversing.
+                if (predecessor == index or block.defs.contains(name)) continue;
+                if ((try block.live_in.getOrPut(name)).found_existing) continue;
+                try incoming_changes[predecessor].append(allocator, name);
+                // Only IN growth affects predecessors. At most one queued
+                // entry per block keeps the original queue capacity sufficient.
+                if (!queued[predecessor]) {
+                    queued[predecessor] = true;
+                    pending.appendAssumeCapacity(predecessor);
+                }
+            }
         }
+        incoming_changes[index].clearRetainingCapacity();
     }
 
     return .{
@@ -1438,6 +1453,7 @@ test "stage two worklist retains uses through every indirect successor" {
     try std.testing.expect(live.blocks.items[0].live_out.contains("a"));
     try std.testing.expect(live.blocks.items[0].live_out.contains("b"));
     try std.testing.expectEqual(@as(usize, 0), live.blocks.items[0].live_in.count());
+    try expectLivenessMatchesFullSweeps(std.testing.allocator, module.functions.items[0], live);
 }
 
 test "stage two worklist matches independent full sweeps across loop edges and unreachable blocks" {
@@ -1448,6 +1464,11 @@ test "stage two worklist matches independent full sweeps across loop edges and u
     const function = module.functions.items[0];
     var live = try buildStageTwoLiveness(a, function);
     defer live.deinit();
+    try expectLivenessMatchesFullSweeps(a, function, live);
+    try std.testing.expect(live.blocks.items[5].live_in.contains("value"));
+}
+
+fn expectLivenessMatchesFullSweeps(a: std.mem.Allocator, function: ir.Function, live: StageTwoLiveness) !void {
     var graph = try planningGraph(a, function);
     defer graph.deinit();
     const State = struct { incoming: NameSet, outgoing: NameSet };
@@ -1487,7 +1508,6 @@ test "stage two worklist matches independent full sweeps across loop edges and u
         try std.testing.expect(setEquals(block.live_in, state.incoming));
         try std.testing.expect(setEquals(block.live_out, state.outgoing));
     }
-    try std.testing.expect(live.blocks.items[5].live_in.contains("value"));
 }
 
 test "stage two worklist handles more than sixteen unique switch successors" {
@@ -1508,6 +1528,138 @@ test "stage two worklist handles more than sixteen unique switch successors" {
     try std.testing.expectEqual(@as(usize, 20), summary.edges);
     try std.testing.expectEqual(@as(usize, 1), summary.max_live_out);
     try std.testing.expectEqual(@as(usize, 2), summary.max_pressure);
+    var live = try buildStageTwoLiveness(a, module.functions.items[0]);
+    defer live.deinit();
+    try expectLivenessMatchesFullSweeps(a, module.functions.items[0], live);
+}
+
+const worklist_self_loop_source =
+    \\define i64 @self_loop(i64 %value, i1 %again) {
+    \\entry:
+    \\ br label %loop
+    \\exit:
+    \\ ret i64 %next
+    \\loop:
+    \\ %current = phi i64 [ %value, %entry ], [ %next, %loop ]
+    \\ %next = add i64 %current, 1
+    \\ br i1 %again, label %loop, label %exit
+    \\dead:
+    \\ %unused = add i64 %value, 3
+    \\ br label %dead
+    \\}
+;
+
+const worklist_late_growth_source =
+    \\define i64 @late_growth(i64 %a, i64 %b, i1 %choose) {
+    \\entry:
+    \\ br label %fork
+    \\exit:
+    \\ %sum = add i64 %a, %b
+    \\ ret i64 %sum
+    \\left:
+    \\ br label %tail
+    \\right:
+    \\ br label %tail
+    \\tail:
+    \\ br label %exit
+    \\fork:
+    \\ br i1 %choose, label %left, label %right
+    \\}
+;
+
+test "stage two worklist matches full sweeps for PHI and unreachable self loops" {
+    const a = std.testing.allocator;
+    var module = try ir.Module.parse(a, worklist_self_loop_source);
+    defer module.deinit();
+    try module.verify();
+    var live = try buildStageTwoLiveness(a, module.functions.items[0]);
+    defer live.deinit();
+    try expectLivenessMatchesFullSweeps(a, module.functions.items[0], live);
+    try std.testing.expect(live.blocks.items[2].live_out.contains("next"));
+    try std.testing.expect(!live.blocks.items[2].live_in.contains("next"));
+    try std.testing.expect(live.blocks.items[3].live_in.contains("value"));
+    try std.testing.expect(live.blocks.items[3].live_out.contains("value"));
+}
+
+test "stage two worklist propagates late growth through overlapping successor sets and resets per solve" {
+    const a = std.testing.allocator;
+    var module = try ir.Module.parse(a, worklist_late_growth_source);
+    defer module.deinit();
+    try module.verify();
+    // In reverse block order the fork and its successors are visited before
+    // the exit sends its uses, requiring propagation after their first pops.
+    for (0..2) |_| {
+        var live = try buildStageTwoLiveness(a, module.functions.items[0]);
+        defer live.deinit();
+        try expectLivenessMatchesFullSweeps(a, module.functions.items[0], live);
+        try std.testing.expectEqual(@as(usize, 2), live.blocks.items[5].live_out.count());
+        try std.testing.expect(live.blocks.items[5].live_out.contains("a"));
+        try std.testing.expect(live.blocks.items[5].live_out.contains("b"));
+        try std.testing.expect(live.blocks.items[5].live_in.contains("choose"));
+        try std.testing.expectEqual(@as(usize, 0), live.blocks.items[0].live_in.count());
+    }
+}
+
+fn checkIncrementalWorklistAllocation(allocator: std.mem.Allocator, function: ir.Function) !void {
+    var live = try buildStageTwoLiveness(allocator, function);
+    defer live.deinit();
+    try std.testing.expectEqual(function.blocks.items.len, live.blocks.items.len);
+}
+
+test "stage two worklist cleans pending batches on self loop and late growth allocation failures" {
+    for ([_][]const u8{ worklist_self_loop_source, worklist_late_growth_source }) |source| {
+        var module = try ir.Module.parse(std.testing.allocator, source);
+        defer module.deinit();
+        var moving = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+        try std.testing.checkAllAllocationFailures(moving.allocator(), checkIncrementalWorklistAllocation, .{module.functions.items[0]});
+        try module.verify();
+    }
+}
+
+test "stage two worklist grows populated pending batches through late requeues and allocation failures" {
+    const a = std.testing.allocator;
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    const writer = &output.writer;
+    try writer.writeAll("define i64 @batch_growth(i1 %choose");
+    for (0..20) |index| try writer.print(", i64 %v{d}", .{index});
+    try writer.writeAll(
+        \\) {
+        \\entry:
+        \\ br label %fork
+        \\exit:
+        \\ %sum0 = add i64 %v0, %v1
+        \\
+    );
+    for (2..20) |index| try writer.print(" %sum{d} = add i64 %sum{d}, %v{d}\n", .{ index - 1, index - 2, index });
+    try writer.writeAll(
+        \\ ret i64 %sum18
+        \\left:
+        \\ br label %tail
+        \\right:
+        \\ br label %tail
+        \\tail:
+        \\ br label %exit
+        \\fork:
+        \\ br i1 %choose, label %left, label %right
+        \\}
+        \\
+    );
+    var module = try ir.Module.parse(a, output.written());
+    defer module.deinit();
+    try module.verify();
+    const function = module.functions.items[0];
+    var live = try buildStageTwoLiveness(a, function);
+    defer live.deinit();
+    try expectLivenessMatchesFullSweeps(a, function, live);
+    try std.testing.expectEqual(@as(usize, 20), live.blocks.items[5].live_out.count());
+    try std.testing.expectEqual(@as(usize, 21), live.blocks.items[5].live_in.count());
+    // Twenty additions exceed the initial list capacity both during seeding
+    // and after the empty tail/branch blocks have already been popped. Forced
+    // moving growth exercises failures after sets and batches are populated.
+    var moving = std.testing.FailingAllocator.init(a, .{ .resize_fail_index = 0 });
+    try std.testing.checkAllAllocationFailures(moving.allocator(), checkIncrementalWorklistAllocation, .{function});
+    try module.verify();
 }
 
 fn checkWorklistAllocation(allocator: std.mem.Allocator, function: ir.Function) !void {

@@ -188,6 +188,11 @@ aggregate-SSE-return program, and the mandatory `abi-differential` gate over
 ten audited accepted compiler-rt functions in all three modes. The existing
 seven integrated-executable cases remain seven.
 
+The ABI differential gate runs separately from the serial `distribution-all`
+suite. `zig build test` includes it, while `zig build test-unit` does not.
+When `test-unit` and `distribution-all` supply the unit and integration results,
+run the maintained ABI gate separately on the same relevant source state.
+
 The integrated-executable runner also requires Zig's unchanged upstream
 `hello_libc.zig` in all three release modes through the local preopt optimizer
 and object emitter. Its one-program/three-mode paired executions form a separate
