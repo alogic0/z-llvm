@@ -57,6 +57,10 @@ invocation identical across a comparison.
 
 ```bash
 set -euo pipefail
+export ZIG="$(realpath -- "${ZIG:-$(command -v zig)}")"
+test "$("$ZIG" version)" = "$(cat .zigversion)"
+export ZIG_FILE_AUDIT="${ZIG_FILE_AUDIT:-$(command -v zig-file-audit)}"
+"$ZIG_FILE_AUDIT" --version
 profile_input=local-state/validations/zig-input-20261106/fibonacci/ReleaseSafe/capture/object-input.ll
 test -r "$profile_input"
 profile_run=local-state/validations/compiler-perf/batch-01/sample
@@ -64,7 +68,7 @@ test ! -e "$profile_run"
 mkdir -p "$profile_run"
 cat > "$profile_run/retention.md" <<'RETENTION'
 Temporary producer: profile.storage-layout.json (pipeline)
-Temporary products: compiler, caches, output.o, perf.data, expanded stacks
+Temporary products: compiler, caches, private input copy, output.o, perf.data, expanded stacks
 Consumers: sample/stack review and required object/ownership comparisons
 Maintained: script, commands/logs, identities, source delta, owners, report summaries
 Release condition: consumers complete and their results are recorded
@@ -77,13 +81,20 @@ set -x
 profile_run=${ZLLVM_RUN_ROOT:?managed evidence root required}
 profile_work=${ZLLVM_TEMP_ROOT:?managed temporary root required}
 profile_input=${1:?verified input required}
-"${ZIG:-zig}" build -Doptimize=ReleaseFast -Dstrip=false -Domit-frame-pointer=false \
+profile_products="$profile_work/products"
+mkdir -p "$profile_work/inputs" "$profile_products"
+printf '%s\n' "$profile_input" > "$profile_run/input-source.txt"
+cp -- "$profile_input" "$profile_work/inputs/input.ll"
+profile_input="$profile_work/inputs/input.ll"
+"$ZIG" build -Doptimize=ReleaseFast -Dstrip=false -Domit-frame-pointer=false \
   --prefix "$profile_work/compiler"
 profile_compiler="$profile_work/compiler/bin/z_llvm"
 
 git rev-parse HEAD > "$profile_run/revision.txt"
 git diff --binary -- src build.zig .zigversion > "$profile_run/source.patch"
-sha256sum "$profile_compiler" "$profile_input" > "$profile_run/identities.txt"
+"$ZIG_FILE_AUDIT" --version > "$profile_run/file-audit-version.txt"
+"$ZIG_FILE_AUDIT" scan "$profile_work/compiler/bin" --hash > "$profile_run/compiler-identities.json"
+"$ZIG_FILE_AUDIT" scan "$profile_work/inputs" --hash > "$profile_run/input-identities.json"
 perf --version > "$profile_run/perf-version.txt"
 uname -r > "$profile_run/kernel.txt"
 cat /proc/sys/kernel/perf_event_paranoid > "$profile_run/perf-event-paranoid.txt"
@@ -91,21 +102,21 @@ cat /proc/sys/kernel/perf_event_paranoid > "$profile_run/perf-event-paranoid.txt
 profile_status=0
 timeout --signal=INT --kill-after=5s 120s \
   perf record --no-buildid-cache -e cycles:u -F 199 --call-graph fp --user-callchains \
-  -o "$profile_work/perf.data" -- \
+  -o "$profile_products/perf.data" -- \
   "$profile_compiler" --generic-cfg-selector --codegen-reachable \
   --target=x86_64-unknown-linux-gnu --input-limit=67108864 --emit=obj \
   --selection-owner-output="$profile_run/owners.tsv" \
-  "$profile_input" > "$profile_work/output.o" 2> "$profile_run/record.log" || profile_status=$?
+  "$profile_input" > "$profile_products/output.o" 2> "$profile_run/record.log" || profile_status=$?
 printf '%s\n' "$profile_status" > "$profile_run/exit-status.txt"
 if [[ $profile_status != 0 ]]; then exit "$profile_status"; fi
 
 perf report --stdio --no-children -g none \
-  -i "$profile_work/perf.data" > "$profile_run/self.txt"
+  -i "$profile_products/perf.data" > "$profile_run/self.txt"
 perf report --stdio --no-children --percent-limit 5 -g graph,5,caller \
-  -i "$profile_work/perf.data" > "$profile_run/callers.txt"
-perf script --max-stack 16 -i "$profile_work/perf.data" > "$profile_work/stacks.txt"
-sed -n '1,120p' "$profile_work/stacks.txt" > "$profile_run/stacks-sample.txt"
-sha256sum "$profile_work/output.o" "$profile_work/perf.data" "$profile_work/stacks.txt" > "$profile_run/products.txt"
+  -i "$profile_products/perf.data" > "$profile_run/callers.txt"
+perf script --max-stack 16 -i "$profile_products/perf.data" > "$profile_products/stacks.txt"
+sed -n '1,120p' "$profile_products/stacks.txt" > "$profile_run/stacks-sample.txt"
+"$ZIG_FILE_AUDIT" scan "$profile_products" --hash > "$profile_run/product-identities.json"
 printf 'Profile saved in %s\n' "$profile_run"
 PROFILE
 
@@ -113,13 +124,18 @@ tools/run-validation --retain-products --output-root "$profile_run" profile \
   --command bash "$PWD/$profile_run/profile.sh" "$(realpath -- "$profile_input")"
 ```
 
-The script records commands in the checked log. `identities.txt` and
-`products.txt` are provenance, not retention manifests. The compiler, object,
+The script records commands in the checked log. The `*-identities.json` files
+are provenance, not retention manifests. The audit CLI scans directories, so
+the script stages a private input copy and keeps measured products apart from
+caches. Each audit report is outside its scanned directory; the input record
+identifies the bytes actually passed to the compiler, and `input-source.txt`
+records their original path. The compiler, input copy, object,
 raw samples and full stacks remain in the pipeline workspace for equality
 checks and analysis; summaries, diagnostics and a bounded stack excerpt remain
 in the evidence root. `--no-buildid-cache` avoids a second implicit compiler
-copy in perf's persistent build-ID cache. Use the pinned Zig on `PATH` or set
-`ZIG` to its absolute path.
+copy in perf's persistent build-ID cache. The preflight selects the pinned Zig
+and installed audit tool explicitly; set `ZIG` or `ZIG_FILE_AUDIT` to an
+absolute path when selecting another installation.
 
 After verifying the recording and completing the declared downstream checks,
 save their results and close this pipeline:

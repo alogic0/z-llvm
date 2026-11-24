@@ -18,6 +18,33 @@ Authoritative Zig fixture emitter: ../ziglang/build/stage4/bin/zig
 Project checkout: z_llvm/
 ```
 
+## Inspection and validation tools
+
+Use `zigrep --no-config` for text searches and file discovery, `jqz` for
+JSON/NDJSON queries, and `zig-file-audit` for file identities and guarded
+hashing. Check the installed commands before using their results:
+
+```bash
+set -euo pipefail
+command -v zigrep jqz zig-file-audit
+zigrep --version
+jqz --version
+zig-file-audit --version
+```
+
+Receipt checks require jqz 0.38.0 or later. The development workstation installs
+these three CLIs in `~/bin`. On another host, install them on `PATH`; receipt
+and profiling commands also accept `ZIG_FILE_AUDIT` set to the audit executable's
+absolute path. See the [tool workflow](jqz-and-zigrep-workflow.md) for search
+exit codes, query diagnostics and provider ownership.
+
+Write project-specific validation, profiling and one-off review checks in Zig.
+Shell may orchestrate the installed tools; historical Python helpers are not
+active dependencies. For development cycles, run the build, capture and
+comparison commands below through `tools/run-validation`, using `--command`
+for custom invocations. Declare retained inputs and route reports and temporary
+products according to the [storage contract](development_storage.md).
+
 ## Hardware profiling
 
 User-space hardware counters and frame-pointer call stacks were verified on
@@ -45,7 +72,8 @@ Use different Zig executables for different jobs:
 Before regenerating Zig-emitted IR fixtures, verify the source/compiler pair:
 
 ```bash
-zig build check-zig-stage4-emitter
+# Inside a managed command, with ZIG set to the pinned compiler:
+"$ZIG" build check-zig-stage4-emitter
 ```
 
 The stage4 version string must include the same commit prefix as
@@ -59,13 +87,17 @@ revision as `../ziglang` and the manifest records that fact.
 Use the checked capture helper for new source-backed rows:
 
 ```bash
-zig build capture-zig-ir -- test/zig/inputs/tiny_scalar.zig ReleaseFast
-zig build capture-zig-ir -- test/zig/inputs/tiny_scalar.zig Debug
+# Inside a managed command, after declaring these captures in retention.md:
+"$ZIG" build capture-zig-ir -- test/zig/inputs/tiny_scalar.zig ReleaseFast \
+  x86_64-linux-gnu "$ZLLVM_RUN_ROOT/tiny_scalar.ReleaseFast.ll"
+"$ZIG" build capture-zig-ir -- test/zig/inputs/tiny_scalar.zig Debug \
+  x86_64-linux-gnu "$ZLLVM_RUN_ROOT/tiny_scalar.Debug.ll"
 ```
 
-By default, `ReleaseFast` and `ReleaseSmall` captures write to
-`test/zig/captured/`. Broad `Debug` and `ReleaseSafe` captures write to
-`tmp/zig_ir/raw/` unless a reduced checked fixture path is passed explicitly.
+The helper's legacy defaults are `test/zig/captured/` for `ReleaseFast` and
+`ReleaseSmall`, and `tmp/zig_ir/raw/` for `Debug` and `ReleaseSafe`. New cycles
+pass the explicit target and output path shown above. Publish a reduced checked
+fixture separately when it is adopted into the corpus.
 
 LLVM command names in this environment are versioned:
 
@@ -74,15 +106,18 @@ opt-22
 llvm-config-22
 ```
 
-Use `opt-22` for LLVM comparison fixtures:
+Use `opt-22` for LLVM comparison fixtures inside a managed command:
 
 ```bash
-opt-22 -passes=instcombine test/opt/inputs/instcombine.ll -S -o /tmp/llvm_instcombine.ll
-opt-22 -passes=dce test/opt/inputs/dce.ll -S -o /tmp/llvm_dce.ll
-opt-22 -passes=dce test/opt/inputs/memory_dce.ll -S -o /tmp/llvm_memory_dce.ll
-opt-22 -passes=simplifycfg test/opt/inputs/simplifycfg.ll -S -o /tmp/llvm_simplifycfg.ll
-opt-22 -passes=mem2reg test/opt/inputs/mem2reg.ll -S -o /tmp/llvm_mem2reg.ll
+opt-22 -passes=instcombine test/opt/inputs/instcombine.ll -S -o "$ZLLVM_TEMP_ROOT/llvm_instcombine.ll"
+opt-22 -passes=dce test/opt/inputs/dce.ll -S -o "$ZLLVM_TEMP_ROOT/llvm_dce.ll"
+opt-22 -passes=dce test/opt/inputs/memory_dce.ll -S -o "$ZLLVM_TEMP_ROOT/llvm_memory_dce.ll"
+opt-22 -passes=simplifycfg test/opt/inputs/simplifycfg.ll -S -o "$ZLLVM_TEMP_ROOT/llvm_simplifycfg.ll"
+opt-22 -passes=mem2reg test/opt/inputs/mem2reg.ll -S -o "$ZLLVM_TEMP_ROOT/llvm_mem2reg.ll"
 ```
+
+Complete comparisons before the workspace closes, or declare a retained
+pipeline for later consumers. Save comparison results under `ZLLVM_RUN_ROOT`.
 
 To install the LLVM 22 comparison tools on a fresh Ubuntu development machine:
 

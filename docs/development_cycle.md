@@ -323,7 +323,8 @@ fixture-only, or otherwise covered by a narrower check.
 
 Follow the compiler policy in [environment.md](environment.md):
 
-- use `zig` on `PATH` for building and testing `z_llvm` itself;
+- explicitly select the Zig version in `.zigversion` for building and testing
+  `z_llvm` itself; do not assume `PATH` selects that version;
 - use `../ziglang/build/stage4/bin/zig` for authoritative Zig-emitted LLVM IR
   fixtures;
 - do not use `../ziglang/build/stage3/bin/zig` for fixture generation unless a
@@ -333,20 +334,25 @@ When a step updates Zig-emitted IR fixtures, record the emitter version and
 `../ziglang` source revision in the fixture manifest before marking the step
 complete.
 
-Use these build steps for fixture work:
+Use these underlying build steps for fixture work, invoked through
+`tools/run-validation` with the selected compiler and declared output paths
+under the [storage contract](development_storage.md):
 
 ```bash
-zig build check-zig-stage4-emitter
-zig build capture-zig-ir -- test/zig/inputs/<group>.zig ReleaseFast
-zig build lint-zig-ir-manifest
+# Inside the managed command, with ZIG set to the selected compiler:
+"$ZIG" build check-zig-stage4-emitter
+"$ZIG" build capture-zig-ir -- test/zig/inputs/tiny_scalar.zig ReleaseFast \
+  x86_64-linux-gnu "$ZLLVM_RUN_ROOT/tiny_scalar.ReleaseFast.ll"
+"$ZIG" build lint-zig-ir-manifest
 ```
 
 The equivalent build aliases for common fixture and gate workflows are listed
 in [build_steps.md](build_steps.md). Prefer `zig build readiness`,
 `zig build handoff`, `zig build distribution-all`, and
 `zig build distribution-boundary` for current validation. Archived roadmap
-documents may still show old script commands as historical transcripts; do not
-add new shell-script entrypoints for current validation.
+documents may still show old script commands as historical transcripts. Write
+new validation drivers in Zig; shell may orchestrate maintained tools through
+the managed launcher, as in the example below.
 
 Readiness checks run manifest linting and accepted corpus validation through
 Zig build steps, but do not regenerate fixtures.
@@ -356,10 +362,9 @@ compiler split:
 
 - stage4 Zig emits authoritative LLVM IR through `--zig-exe` or the default
   `../ziglang/build/stage4/bin/zig`;
-- local checks build and run `z_llvm` with `zig` on `PATH` in ReleaseFast mode
-  by default;
-- use `--local-zllvm-exe=zig-out/bin/z_llvm` after an explicit
-  `zig build -Doptimize=ReleaseFast` when repeating large sweeps;
+- build the local checker with the explicitly selected Zig in ReleaseFast mode
+  inside the managed temporary workspace, then pass its absolute path through
+  `--local-zllvm-exe`;
 - keep the default `--local-quiet` behavior for large sweeps so local verify
   checks do not print the whole normalized module for every row;
 - for default `--passes=verify` discovery sweeps, the tool adds
@@ -367,48 +372,89 @@ compiler split:
   parses and verifies the module before entering the pass manager;
 - use `--local-trace` only for focused debugging, not full discovery sweeps.
 
-The usual command shape is:
+Run each mode and pipeline attempt in a fresh managed run. This example checks
+Debug verification. Change `discovery_mode`, `discovery_passes` and the batch
+or run name for a later authorized attempt:
 
 ```bash
-zig build -Doptimize=ReleaseFast
-
-zig run tools/zig_corpus_discovery.zig -- \
-  --out-dir=tmp/zig_ir/<sweep-name> \
-  --mode=<Debug|ReleaseFast|ReleaseSafe|ReleaseSmall> \
-  --local-input-limit=67108864 \
-  --local-zllvm-exe=zig-out/bin/z_llvm \
-  --progress-every=50
+set -euo pipefail
+export ZIG="$(realpath -- "${ZIG:-$(command -v zig)}")"
+test "$("$ZIG" version)" = "$(cat .zigversion)"
+export ZIG_SOURCE_DIR="$(realpath -- "${ZIG_SOURCE_DIR:-../ziglang}")"
+export ZIG_EMITTER="$(realpath -- "${ZIG_EMITTER:-$ZIG_SOURCE_DIR/build/stage4/bin/zig}")"
+discovery_mode=Debug
+discovery_passes=verify
+discovery_run="local-state/validations/zig-ir-discovery/batch-01/$discovery_mode-$discovery_passes"
+test ! -e "$discovery_run"
+mkdir -p "$discovery_run"
+cat > "$discovery_run/retention.md" <<'RETENTION'
+Evidence root: this run; discovery/ contains the nested discovery output.
+Temporary producer: discovery.storage-layout.json (validation)
+Temporary products: ReleaseFast checker and private Zig caches
+Consumers: this sweep; temporary products may be collected after success.
+Maintained: commands, terminal result, discovery/report.tsv, summary.txt and logs/
+Retained exception: discovery/ir/ contains captured frontend inputs for review
+and regression reduction; review them and adopt required inputs before retirement.
+If optimized output is requested, declare its comparison consumer and release
+condition before starting the run.
+Failed work: keep temporary products until diagnosis and disposition are recorded.
+RETENTION
+tools/run-validation --output-root "$discovery_run" discovery --command bash -eu -c '
+  "$ZIG" build check-zig-stage4-emitter
+  "$ZIG" build -Doptimize=ReleaseFast --prefix "$ZLLVM_TEMP_ROOT/compiler"
+  "$ZIG" run tools/zig_corpus_discovery.zig -- \
+    --zig-source-dir="$ZIG_SOURCE_DIR" --zig-exe="$ZIG_EMITTER" \
+    --out-dir="$ZLLVM_RUN_ROOT/discovery" \
+    --mode="$1" --passes="$2" \
+    --local-zig-exe="$ZIG" \
+    --local-input-limit=67108864 \
+    --local-zllvm-exe="$ZLLVM_TEMP_ROOT/compiler/bin/z_llvm" \
+    --progress-every=50
+' discovery "$discovery_mode" "$discovery_passes"
 ```
+
+The launcher supplies private cache paths and collects successful temporary
+work after the sweep. Reports, diagnostic logs and captured inputs remain under
+`$discovery_run/discovery`. The discovery tool can finish successfully while
+recording rejected rows; inspect its completed summary and report before
+claiming a clean mode. Close the captured-input review and record its storage
+disposition separately. To reuse a checker across multiple sweeps, declare a
+pipeline with `--retain-products`, name all consumers, then release and collect
+its workspace after their last use.
 
 To start or restart a discovery cycle:
 
-1.  Check whether any old discovery process is still running:
+1.  Inspect the process listing for an old `zig_corpus_discovery`, stage4
+    compiler or local checker before starting overlapping work:
 
     ```bash
-    ps -ef | rg 'zig_corpus_discovery|stage4/bin/zig|zig-out/bin/z_llvm'
+    ps -ef
     ```
 
-2.  Build the local checker once in ReleaseFast mode:
+2.  Pick the authorized mode and pipeline, and a new
+    `local-state/validations/zig-ir-discovery/BATCH/RUN` directory. Do not reuse
+    an interrupted output directory.
+
+3.  Run the managed command above. It checks the emitter and builds the local
+    checker once for this sweep.
+
+4.  After the sweep finishes, inspect the summary and failure rows:
 
     ```bash
-    zig build -Doptimize=ReleaseFast
+    cat "$discovery_run/discovery/summary.txt"
+    row_status=0
+    zigrep --no-config -n '^(parse-fail|verify-fail|optimizer-fail|input-too-large)' \
+      "$discovery_run/discovery/report.tsv" || row_status=$?
+    case "$row_status" in
+      0) printf '%s\n' 'Rejected rows require investigation' ;;
+      1) printf '%s\n' 'No rejected rows in this report; inspect completion and counts' ;;
+      *) printf 'Report search failed (exit %s)\n' "$row_status" >&2
+         exit "$row_status" ;;
+    esac
     ```
 
-3.  Pick the first mode that has not completed cleanly. Use a new
-    `tmp/zig_ir/<sweep-name>` directory; do not reuse an interrupted output
-    directory.
-
-4.  Run `tools/zig_corpus_discovery.zig` with the command shape above.
-
-5.  After the sweep finishes, inspect the summary and failure rows:
-
-    ```bash
-    cat tmp/zig_ir/<sweep-name>/summary.txt
-    rg -n '^(parse-fail|verify-fail|optimizer-fail|input-too-large)' \
-      tmp/zig_ir/<sweep-name>/report.tsv
-    ```
-
-6.  If the sweep is clean, record the clean mode and continue to the next mode.
+5.  If the sweep is clean, record the clean mode and continue to the next
+    authorized mode.
     If it finds a failure, reduce and fix that blocker before starting another
     broad sweep. If it reveals tooling or verifier throughput trouble, fix and
     commit that first, then restart the interrupted mode in a fresh directory.
@@ -438,25 +484,20 @@ ReleaseSmall -> zig-release-small-accepted
 
 Optimizer sweeps use the same compiler split and output-directory rules, but
 must pass the accepted pipeline explicitly. Do not rely on `--pass-limit=0` for
-optimizer discovery; that shortcut is only for default verify-only sweeps. The
-usual optimizer command shape is:
+optimizer discovery; that shortcut is only for default verify-only sweeps.
+For example, set these values in the managed example above and use a new run
+directory:
 
 ```bash
-zig build -Doptimize=ReleaseFast
-
-zig run tools/zig_corpus_discovery.zig -- \
-  --out-dir=tmp/zig_ir/<optimizer-sweep-name> \
-  --mode=<Debug|ReleaseFast|ReleaseSafe|ReleaseSmall> \
-  --passes=<zig-*-accepted> \
-  --local-input-limit=67108864 \
-  --local-zllvm-exe=zig-out/bin/z_llvm \
-  --progress-every=50
+discovery_mode=ReleaseFast
+discovery_passes=zig-release-fast-accepted
 ```
 
 Add `--capture-optimized-output` when a cycle needs canonical-form evidence for
 handoff triage. The discovery report then includes `optimized_ir_path`, and the
 normalized local optimized output is written under
-`tmp/zig_ir/<sweep-name>/optimized-ir/`. A captured output directory is a
+`$discovery_run/discovery/optimized-ir/`. Declare that directory's comparison
+consumer and release condition in `retention.md`. A captured output directory is a
 baseline unless it is compared against an earlier captured optimized-output
 directory; ordinary quiet reports prove pass/fail status only.
 
