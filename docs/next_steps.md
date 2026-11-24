@@ -7,6 +7,10 @@ output bytes were unchanged. Independent review accepted all required
 validation and storage closure; see the
 [liveness plan](plans/2026-11-23-select-body-liveness.md).
 
+**Dynamic x86_64 memory fills.** The 17–128-byte qword path reduced measured
+time by 83.24% on the 127-byte driver and 70.48% on the original mixed-length
+driver. The 16-byte control passed. [Measurements and code size](evidence/loop_and_bounded_memset_20261118.md#november-24-follow-up-for-medium-fills)
+
 **Proposed November 20, 2026.** Test whether an unchanged G3 helper
 reproduces the `pointer_constants.ll` slowdown and whether skipping a
 lookup on functions with zero stack allocations brings each affected

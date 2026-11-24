@@ -697,7 +697,7 @@ pub fn executeInlineMemset(
     }
     try failMemcpyForTest(Authority, transaction, .after_length);
     try selector_state.emitEflagsInstruction(transaction.selector, .{
-        .memset_rdi_sil_rdx_rax = if (action.length != null) .bounded_8_to_16 else .byte_loop,
+        .memset_rdi_sil_rdx_rax = if (action.length != null) .bounded_8_to_128 else .byte_loop,
     }, .clobber);
     try failMemcpyForTest(Authority, transaction, .after_call_append);
 }

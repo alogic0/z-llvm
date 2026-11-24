@@ -2,6 +2,22 @@
 
 The promoted backend is `5d6b921e`. The original fill driver makes 5,914,624 calls per process. The 8–16-byte candidate saved a median of 21.37 ms in ReleaseFast and 21.63 ms in ReleaseSmall. All twelve measured pairs favored the candidate in each mode. Seven dynamic fill sites grew by 41 bytes each. Both stripped executables grew by 288 bytes. The four other frozen workloads produced byte-identical baseline and candidate objects and executables. [Measurement plan](../plans/2026-11-18-loop-and-bounded-memset.md)
 
+## November 24 follow-up for medium fills
+
+The x86_64 backend uses scalar 8-byte stores for ordinary dynamic fills of 17 through 128 bytes. It writes the head, then walks back in 8-byte steps from the tail. A 127-byte fill takes 16 stores, down from 127 byte stores. Lengths 8–16 retain the original two-store path. Lengths below 8 and above 128 take the byte loop. The dispatch checks the full 64-bit length. The stores support unaligned destinations and preserve the destination, fill and length registers.
+
+Both ReleaseFast compilers emitted the same family from identical optimized IR. Each object was linked with the same three driver objects. Each driver made 5,914,624 calls per process and matched its expected output on every visit. The table shows medians from twelve alternating pairs after two warmups. Savings and percentages are calculated within pairs. Dispersion is the median absolute deviation of the paired savings. [Driver source](../../test/behavioral/performance_memset.zig)
+
+| Driver | Baseline | Qword fill | Paired saving | Dispersion | Qword fill faster |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 127 bytes | 222.82 ms | 37.47 ms | 184.32 ms (83.24%) | 1.31 ms | 12/12 |
+| Original length mix | 59.11 ms | 17.46 ms | 41.70 ms (70.48%) | 0.19 ms | 12/12 |
+| 16 bytes | 11.45 ms | 11.76 ms | −0.17 ms (−1.47%) | 0.32 ms | 5/12 |
+
+The first implementation inserted an extra comparison and branch on the 16-byte path and slowed that driver in all twelve pairs. The revision places the new dispatch on the original fallback branch. At 16 bytes the executed instruction sequence matches the baseline, and reversing the timing order reversed the sign of the median difference. Each dynamic site grows from 63 to 109 bytes. The seven sites together add 322 bytes of machine code to the family object and the linked executable grows by 320 bytes.
+
+Native page guards covered lengths 0 through 257, returned pointers and register preservation. The encoder and assembled text matched byte-for-byte. The raw paired visits, disassemblies, protected-page results and matched tool identities are in `local-state/validations/memset-qword-20261124/batch-01/` under `benchmark-timing-02`, `benchmark-inspect-02`, `implementation-focused-02` and the two selected build stages. [Encoder](../../src/mc/encoding.zig) · [Regression tests](../../src/tests/composed_memset.zig)
+
 ## Original driver
 
 Each column reports milliseconds for a complete process on CPU 2 of an AMD Ryzen 7 7840HS. The governor was `performance`, boost was enabled and CPU 10 was the SMT sibling. Each workload and route had two warmups and twelve measured blocks. The local baseline and candidate each led six times per route. The same static LLVM reference image ran twice per block. All 560 visits returned their expected digest and empty stderr. The LLVM column uses the visit paired with the candidate. Dispersion is the median absolute deviation of the twelve paired differences.

@@ -60,7 +60,7 @@ test "composed memset bounds unaligned word stores to ordinary dynamic lengths" 
         for (machine.instructions.items) |inst| {
             if (inst != .memset_rdi_sil_rdx_rax) continue;
             fills += 1;
-            try std.testing.expectEqual(case.dynamic, inst.memset_rdi_sil_rdx_rax == .bounded_8_to_16);
+            try std.testing.expectEqual(case.dynamic, inst.memset_rdi_sil_rdx_rax == .bounded_8_to_128);
         }
         try std.testing.expectEqual(@as(usize, 1), fills);
         const bytes = try encoding.encodeFunction(a, machine);
@@ -70,15 +70,81 @@ test "composed memset bounds unaligned word stores to ordinary dynamic lengths" 
         defer std.posix.munmap(mapping);
         @memcpy(mapping, bytes);
         const fill: *const fn ([*]u8, u32, usize) callconv(.c) [*]u8 = @ptrCast(mapping.ptr);
-        for (0..34) |length| {
+        for (0..131) |length| {
             for ([_]u32{ 0xcafe0000, 0xdead0080, 0xbeef00ff }) |value| {
-                var actual: [48]u8 = @splat(0xa5);
+                var actual: [144]u8 = @splat(0xa5);
                 var expected = actual;
                 const dst = actual[7..].ptr;
                 @memset(expected[7..][0..if (case.dynamic) length else 8], @truncate(value));
                 try std.testing.expect(fill(dst, value, length) == dst);
                 try std.testing.expectEqualSlices(u8, &expected, &actual);
             }
+        }
+    }
+}
+
+test "composed memset keeps the straight-line 8 to 16 byte path at entry" {
+    const a = std.testing.allocator;
+    var machine = impl.MachineFunction.init("fill", .ptr);
+    defer machine.deinit(a);
+    try machine.instructions.appendSlice(a, &.{ .{ .memset_rdi_sil_rdx_rax = .bounded_8_to_128 }, .ret });
+    const bytes = try encoding.encodeFunction(a, machine);
+    defer a.free(bytes);
+
+    // Only the final jump distance changes when the fallback grows. Checking
+    // the executed prefix catches an extra dispatch on this measured hot path.
+    const short_path = [_]u8{
+        0x48, 0x8d, 0x4a, 0xf8, 0x48, 0x83, 0xf9, 0x08, 0x77, 0x1f, // unsigned (len - 8) <= 8
+        0x40, 0x0f, 0xb6, 0xc6, 0x48, 0xb9, 1,    1,    1,    1,
+        1, 1, 1, 1, 0x48, 0x0f, 0xaf, 0xc8, // splat SIL into RCX
+        0x48, 0x89, 0x0f, 0x48, 0x89, 0x4c, 0x17, 0xf8, // head and tail
+        0x48, 0x89, 0xf8, 0xeb, // RAX = RDI, then jump to the end
+    };
+    try std.testing.expect(std.mem.startsWith(u8, bytes, &short_path));
+    try std.testing.expectEqual(bytes.len - 1, short_path.len + 1 + @as(usize, bytes[short_path.len]));
+}
+
+test "composed memset machine body preserves inputs and returns the original destination at guarded pages" {
+    if (@import("builtin").target.cpu.arch != .x86_64 or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var machine = impl.MachineFunction.init("fill", .ptr);
+    defer machine.deinit(a);
+    try machine.instructions.appendSlice(a, &.{
+        .{ .memset_rdi_sil_rdx_rax = .bounded_8_to_128 },
+        // Read the actual post-fill registers before an IR wrapper could reload them.
+        .{ .store_arg64_arg_ptr_disp8 = .{ .ptr_reg = .r8, .src_reg = .rdi, .offset = 0 } },
+        .{ .store_arg64_arg_ptr_disp8 = .{ .ptr_reg = .r8, .src_reg = .rsi, .offset = 8 } },
+        .{ .store_arg64_arg_ptr_disp8 = .{ .ptr_reg = .r8, .src_reg = .rdx, .offset = 16 } },
+        .ret,
+    });
+    const bytes = try encoding.encodeFunction(a, machine);
+    defer a.free(bytes);
+    var size: usize = 0;
+    for (machine.instructions.items) |inst| size += encoding.instructionSize(inst);
+    try std.testing.expectEqual(size, bytes.len);
+    const code = try std.posix.mmap(null, bytes.len, .{ .READ = true, .WRITE = true, .EXEC = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(code);
+    @memcpy(code, bytes);
+    const fill: *const fn ([*]u8, u64, usize, usize, *[3]usize) callconv(.c) [*]u8 = @ptrCast(code.ptr);
+
+    const page = std.heap.pageSize();
+    const pages = try std.posix.mmap(null, 3 * page, .{}, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(pages);
+    const writable = pages[page..][0..page];
+    try std.testing.expectEqual(0, std.os.linux.mprotect(writable.ptr, page, .{ .READ = true, .WRITE = true }));
+    const expected = try a.alloc(u8, page);
+    defer a.free(expected);
+    const value: u64 = 0x7654_3210_fedc_ba80;
+    for (0..131) |length| {
+        for ([_]usize{ 0, page - length }) |offset| {
+            @memset(writable, 0xa5);
+            @memset(expected, 0xa5);
+            @memset(expected[offset..][0..length], @truncate(value));
+            const dst = writable.ptr + offset;
+            var observed: [3]usize = @splat(0);
+            try std.testing.expect(fill(dst, value, length, 0, &observed) == dst);
+            try std.testing.expectEqual([3]usize{ @intFromPtr(dst), value, length }, observed);
+            try std.testing.expectEqualSlices(u8, expected, writable);
         }
     }
 }

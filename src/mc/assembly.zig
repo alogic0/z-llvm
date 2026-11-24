@@ -1340,18 +1340,31 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
                     "\tmovb $0, (%rdi,%r8)\n",
             ),
             .memset_rdi_sil_rdx_rax => |strategy| {
-                if (strategy == .bounded_8_to_16) try writer.writeAll(
+                const word_pattern = "\tmovzbl %sil, %eax\n" ++
+                    "\tmovabsq $0x0101010101010101, %rcx\n" ++
+                    "\timulq %rax, %rcx\n";
+                if (strategy == .bounded_8_to_128) try writer.writeAll(
                     "\tleaq -8(%rdx), %rcx\n" ++
                         "\tcmpq $8, %rcx\n" ++
                         "\tja 0f\n" ++
-                        "\tmovzbl %sil, %eax\n" ++
-                        "\tmovabsq $0x0101010101010101, %rcx\n" ++
-                        "\timulq %rax, %rcx\n" ++
+                        word_pattern ++
                         "\tmovq %rcx, (%rdi)\n" ++
                         "\tmovq %rcx, -8(%rdi,%rdx)\n" ++
                         "\tmovq %rdi, %rax\n" ++
                         "\tjmp 2f\n" ++
-                        "0:\n",
+                        "0:\n" ++
+                        "\tcmpq $120, %rcx\n" ++
+                        "\tja 4f\n" ++
+                        word_pattern ++
+                        "\tmovq %rcx, (%rdi)\n" ++
+                        "\tleaq -8(%rdx), %rax\n" ++
+                        "3:\n" ++
+                        "\tmovq %rcx, (%rdi,%rax)\n" ++
+                        "\tsubq $8, %rax\n" ++
+                        "\tja 3b\n" ++
+                        "\tmovq %rdi, %rax\n" ++
+                        "\tjmp 2f\n" ++
+                        "4:\n",
                 );
                 try writer.writeAll(
                     "\tmovq %rdi, %rax\n" ++
