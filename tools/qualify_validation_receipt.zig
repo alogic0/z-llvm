@@ -15,7 +15,8 @@ pub fn main(init: std.process.Init) !void {
     if (args.len != 3 and args.len != 4) return error.ExpectedProjectAndSavedBatch;
     const out = c.env.get("ZLLVM_RUN_ROOT") orelse return error.ManagedStageRequired;
     const tmp = c.env.get("ZLLVM_TEMP_ROOT") orelse return error.ManagedStageRequired;
-    if (args.len == 3) {
+    const archives_only = args.len == 4 and std.mem.eql(u8, args[3], "--archives-only");
+    if (args.len == 3 or archives_only) {
         var host = try rec.Records.init(&c, args[1], try c.join(&.{ out, "isolation" }));
         const lock_path = try c.join(&.{ tmp, "archive-owner.lock" });
         const owner = try std.Io.Dir.cwd().createFile(c.io, lock_path, .{ .exclusive = true });
@@ -23,11 +24,12 @@ pub fn main(init: std.process.Init) !void {
         try owner.lock(c.io, .exclusive);
         const exe = try std.Io.Dir.cwd().realPathFileAlloc(c.io, "/proc/self/exe", c.a);
         try host.runner.requireWithOptions(&.{
-            try c.join(&.{ c.root, "tools/run-archival-fixture" }), exe, host.project, args[2], lock_path,
+            try c.join(&.{ c.root, "tools/run-archival-fixture" }), exe, host.project, args[2], lock_path, if (archives_only) "--private-archives" else "--private-view",
         }, try c.join(&.{ host.work, "container" }), &c.env, .{ .timeout_ms = 900_000 });
         return;
     }
-    if (!std.mem.eql(u8, args[3], "--private-view") or !std.mem.eql(u8, tmp, "/archive-fixture") or
+    const private_archives = std.mem.eql(u8, args[3], "--private-archives");
+    if ((!private_archives and !std.mem.eql(u8, args[3], "--private-view")) or !std.mem.eql(u8, tmp, "/archive-fixture") or
         !std.mem.eql(u8, out, "/results")) return error.PrivateArchiveViewRequired;
     try archival.requireMounts(&c, tmp, args[1]);
     var real = try rec.Records.init(&c, args[1], try c.join(&.{ out, "saved" }));
@@ -51,21 +53,23 @@ pub fn main(init: std.process.Init) !void {
     const dir = try c.join(&.{ tmp, "packet" });
     try c.mkdir(dir);
     var r = try rec.Records.init(&c, tmp, try c.join(&.{ out, "fixtures" }));
-    const select_packet = try c.join(&.{ tmp, "select-fixture" });
-    try c.mkdir(select_packet);
-    const select_records = try c.join(&.{ out, "select-fixture" });
-    try c.mkdir(select_records);
-    var select_fixture = try rec.Records.init(&c, select_packet, try c.join(&.{ out, "select-policy" }));
-    const seal = try c.fmt("{s}/select-body-current-attempts-01/seal.sh", .{args[2]});
-    const seal_bytes = try real.read(seal);
-    try c.writeJson(try c.join(&.{ select_records, "producer-identity.json" }), .{
-        .path = seal,
-        .bytes = seal_bytes.len,
-        .sha256 = try u.digestBytes(c.a, seal_bytes),
-    });
-    try @import("validation/qualify_select_receipt.zig").check(&select_fixture, seal_bytes);
-    for ([_][]const u8{ "producer-delivery.json", "select-candidate.json" }) |name|
-        try c.write(try c.join(&.{ select_records, name }), try select_fixture.read(name));
+    if (!private_archives) {
+        const select_packet = try c.join(&.{ tmp, "select-fixture" });
+        try c.mkdir(select_packet);
+        const select_records = try c.join(&.{ out, "select-fixture" });
+        try c.mkdir(select_records);
+        var select_fixture = try rec.Records.init(&c, select_packet, try c.join(&.{ out, "select-policy" }));
+        const seal = try c.fmt("{s}/select-body-current-attempts-01/seal.sh", .{args[2]});
+        const seal_bytes = try real.read(seal);
+        try c.writeJson(try c.join(&.{ select_records, "producer-identity.json" }), .{
+            .path = seal,
+            .bytes = seal_bytes.len,
+            .sha256 = try u.digestBytes(c.a, seal_bytes),
+        });
+        try @import("validation/qualify_select_receipt.zig").check(&select_fixture, seal_bytes);
+        for ([_][]const u8{ "producer-delivery.json", "select-candidate.json" }) |name|
+            try c.write(try c.join(&.{ select_records, name }), try select_fixture.read(name));
+    }
     const policy = try r.rule("future_validation/validation-result.jqz");
     const cand = try c.join(&.{ tmp, "candidate.json" });
     const member = try r.path("packet/verification.txt");

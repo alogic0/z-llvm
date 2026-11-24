@@ -33,6 +33,8 @@ trap cleanup EXIT
 trap 'exit 143' TERM HUP
 trap 'exit 130' INT
 
+view_mode=${5:---private-view}
+
 run_view() {
     local phase=$1 lock=$2
     docker run --rm --pull never --init --read-only --network none --cap-drop ALL \
@@ -49,7 +51,7 @@ run_view() {
         -e ZIG=/opt/zig/zig -e ZIG_FILE_AUDIT=/usr/local/bin/zig-file-audit \
         -e ZIG_LOCAL_CACHE_DIR=/archive-fixture/local-cache -e ZIG_GLOBAL_CACHE_DIR=/archive-fixture/global-cache \
         -e TMPDIR=/archive-fixture -e HOME=/archive-fixture "$image" /bin/sh -ec '
-            phase=$1 project=$2 batch=$3
+            phase=$1 project=$2 batch=$3 mode=$4
             awk -v project="$project" '\''$5==project || $5=="/src" || $5=="/archive-fixture" || $5=="/results" {print}'\'' \
                 /proc/self/mountinfo > "/results/isolation/$phase.mounts"
             parent=$$
@@ -63,10 +65,10 @@ run_view() {
                 echo ready > /results/isolation/interruption.ready
                 sleep 60 &
             else
-                /qualifier "$project" "$batch" --private-view &
+                /qualifier "$project" "$batch" "$mode" &
             fi
             wait "$!"
-        ' sh "$phase" "$project" "$batch"
+        ' sh "$phase" "$project" "$batch" "$view_mode"
 }
 absent() {
     local remaining

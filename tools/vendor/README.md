@@ -1,5 +1,13 @@
 # Shared tool dependencies
 
+## Validation query policies
+
+`query/` contains the public source tree, license and compiler pin from zig-json-query 0.39.0 at `3bcb1151d01983eafdb7d2a11770d0f430bc3db4`. Its private `query_regex/` comes from zig-regex 0.2.0 at `65e304effed8e58e5ca09a39104f8c24e28fc312`, the dependency pinned by that query package. The regex source, compiler pin and license notices are verbatim.
+
+Standalone validation tools import files by relative path. In `query/src/{root,parser,execution,evaluator}.zig` the single upstream `@import("regex")` maps to `@import("../../query_regex/src/root.zig")`. Every other source byte matches its upstream revision. This keeps ordinary `zig run -O ReleaseFast tools/FILE.zig -- …` usable on an offline checkout and preserves the separate regex revision used by other validation tools.
+
+`zig build verify-query-source` checks both installed source manifests. The upstream CLI remains the independent comparison program for qualification. Query-language and framing changes belong in zig-json-query.
+
 ## Filesystem audit
 
 `file_audit/` contains the verbatim public `src/` tree, compiler pin and MIT

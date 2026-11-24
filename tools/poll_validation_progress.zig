@@ -5,8 +5,9 @@ const rec = @import("validation/future_records.zig");
 const u = rec.u;
 const j = u.json;
 const eq = std.mem.eql;
+const engine = @import("validation/embedded_query.zig");
 pub const chunk_bytes = 256 * 1024;
-const line_limit = 1024 * 1024;
+const line_limit = engine.line_limit;
 fn integer(v: u.Value, key: []const u8) !usize {
     return std.math.cast(usize, try j.integer(try j.field(v, key))) orelse error.BadProgressState;
 }
@@ -21,12 +22,20 @@ fn loadState(r: *rec.Records, path: []const u8, source: u.Value) !u.Value {
 }
 pub fn poll(r: *rec.Records, stream: []const u8, policy: []const u8, state_dir: []const u8, limit: usize) !u.Value {
     if (!std.fs.path.isAbsolute(policy)) return error.ExpectedRegularStreamAndPolicy;
-    return pollCaptured(r, stream, try rec.readAbsolute(r.c, policy), state_dir, limit);
+    return pollNamed(r, stream, policy, try rec.readBounded(r.c.a, r.c.io, policy, 64 * 1024), null, state_dir, limit);
 }
 
 /// The digest and jqz input have a single source, even if the original rule
 /// is replaced while this poll waits for its cursor or reads a new batch.
 pub fn pollCaptured(r: *rec.Records, stream: []const u8, rule: []const u8, state_dir: []const u8, limit: usize) !u.Value {
+    return pollNamed(r, stream, "captured-policy.jqz", rule, null, state_dir, limit);
+}
+
+pub fn pollProgram(r: *rec.Records, stream: []const u8, policy: []const u8, program: *const engine.query.Program, state_dir: []const u8, limit: usize) !u.Value {
+    return pollNamed(r, stream, policy, program.source, program, state_dir, limit);
+}
+
+fn pollNamed(r: *rec.Records, stream: []const u8, policy: []const u8, rule: []const u8, program: ?*const engine.query.Program, state_dir: []const u8, limit: usize) !u.Value {
     const lock_dir = try rec.audit.openRoot(r.c.io, state_dir);
     defer lock_dir.close(r.c.io);
     const lock: std.Io.File = .{ .handle = lock_dir.handle, .flags = .{ .nonblocking = false } };
@@ -61,10 +70,9 @@ pub fn pollCaptured(r: *rec.Records, stream: []const u8, rule: []const u8, state
     if (counts != .object or alerts != .object) return error.BadProgressState;
     if (end != 0) {
         const batch = try r.c.fmt("{s}/rows-{d}.jsonl", .{ r.work, offset });
-        try r.c.write(batch, data[0..end]);
-        // No -e: a valid batch may contain zero checkpoint events.
-        const snapshot = try r.querySnapshot("policy.jqz", rule);
-        const output = try r.query(&.{ "jqz", "--ndjson", "-f", snapshot, batch });
+        // Keep the historical input_filename() value. A batch can emit zero rows.
+        const input = engine.Input{ .filename = batch, .bytes = data[0..end], .ndjson = true };
+        const output = if (program) |p| try engine.runProgram(r, policy, p, input, false) else try engine.run(r, policy, rule, &.{}, input, false);
         var rows = std.mem.tokenizeScalar(u8, output, '\n');
         while (rows.next()) |line| {
             const event = (try j.parse(r.c.a, line)).value;

@@ -30,6 +30,8 @@ Use an absolute path for the new observation directory. The observer limits the 
 
 ## Publish and recheck a receipt
 
+The publisher evaluates the named policy in process using the pinned query library. Each `--bind` captures a member through the file audit library, compares those bytes with the member's size and SHA-256, then frames that same buffer as a JSON sequence. Each evaluation records its status, policy snapshot, input identity, stdout and diagnostic in the new work directory.
+
 For a new single-stage validation with `checks.json` and `verification.txt`, construct the candidate outside the packet and then publish it. Here `packet` is the completed managed stage. `out` is the planned managed publication stage. Run the inventory and projection inside the publication stage's existing managed launcher, where `ZLLVM_TEMP_ROOT` is defined.
 
 ```bash
@@ -78,6 +80,8 @@ The managed `qualify_validation_receipt` command runs the archive controls in a 
 The managed host process holds a file lock throughout the run. A process in the container waits for its release and terminates the view if the owner exits. Each qualification first kills a fixture lock holder while both guarded filenames exist in tmpfs and checks the container's exit and removal. See `isolation/interruption.result`, `isolation/archive.result` and the corresponding mount records. The archive CLI commands against the genuine packets are in `saved/commands.json`. The negative CLI commands and their stderr are in `archive-controls/`.
 
 ## Poll a progress stream
+
+The standalone poller evaluates the captured policy bytes with the same query library as the publisher. The bounded retry reader compiles its named policy once and starts a fresh stream for each chunk. It frees each chunk and its decoded cursor before the next poll. A successful chunk publishes its cursor and notifications together.
 
 The emission owner decides whether a future producer adopts the reader. Two producer scripts establish its scope. The Select.body producer watches the first and seventh completed retry returns and its stage exit and delivery records. The developer Zig phase producer reads application reachability, object-byte and elapsed-time events. The reader handles the append-only event streams. Each producer owns its terminal conditions and delivery records. See the November 21 batch scripts `select-body-current-attempts-01/watch.sh` and `developer-zig-phase-breakdown-01/watch-checkpoints.sh`.
 

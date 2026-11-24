@@ -239,6 +239,9 @@ pub fn build(b: *std.Build) void {
     const policy_run = b.addRunArtifact(real_policy_tests);
     policy_run.has_side_effects = true;
     const verify_validation = b.addSystemCommand(&.{ "sha256sum", "--check", "--quiet", "tools/vendor/process.SHA256SUMS", "tools/vendor/test_support.SHA256SUMS" });
+    const verify_query = b.addSystemCommand(&.{ "sha256sum", "--check", "--quiet", "tools/vendor/query.SHA256SUMS", "tools/vendor/query_regex.SHA256SUMS" });
+    verify_query.setCwd(b.path("."));
+    b.step("verify-query-source", "Verify the validation query library and its private regex source").dependOn(&verify_query.step);
     verify_validation.setCwd(b.path("."));
     policy_run.step.dependOn(&verify_validation.step);
     b.step("verify-validation-sources", "Verify pinned process and test-support provider sources").dependOn(&verify_validation.step);

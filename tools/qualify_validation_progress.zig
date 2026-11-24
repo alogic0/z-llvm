@@ -62,7 +62,9 @@ fn checkRuleReplacement(c: *u.Context, out: []const u8, tmp: []const u8) !void {
     if (alerts.object.count() != 1 or !alerts.object.contains("original") or
         try j.integer(try j.field(old, "offset")) != row.len or
         !j.is(try j.field(try j.field(old, "source"), "policy_sha256"), try u.digestBytes(c.a, first))) return error.WrongCapturedRule;
-    const actual_rule = try j.text((try j.arr(r.runner.commands.array.items[0], "argv"))[3]);
+    const evaluation = try c.load(try c.join(&.{ r.work, "query-1.json" }));
+    const actual_rule = try j.str(evaluation, "snapshot");
+    if (!j.is(try j.field(evaluation, "policy_sha256"), try u.digestBytes(c.a, first)) or try j.integer(try j.field(evaluation, "status")) != 0) return error.LiveRuleExecuted;
     if (std.mem.eql(u8, actual_rule, policy) or !std.mem.eql(u8, try rec.readAbsolute(c, actual_rule), first)) return error.LiveRuleExecuted;
 
     const state = try c.join(&.{ old_cursor, "progress.json" });

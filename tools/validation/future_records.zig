@@ -63,10 +63,13 @@ pub const Records = struct {
 };
 
 pub fn readAbsolute(c: *u.Context, path: []const u8) ![]u8 {
-    const dir = try audit.openRoot(c.io, std.fs.path.dirname(path) orelse return error.InvalidPath);
-    defer dir.close(c.io);
+    return readBounded(c.a, c.io, path, 512 * 1024 * 1024);
+}
+pub fn readBounded(a: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize) ![]u8 {
+    const dir = try audit.openRoot(io, std.fs.path.dirname(path) orelse return error.InvalidPath);
+    defer dir.close(io);
     const name = std.fs.path.basename(path);
-    return audit.readFile(c.a, c.io, dir, name, try audit.child(c.a, dir, name), 512 * 1024 * 1024);
+    return audit.readFile(a, io, dir, name, try audit.child(a, dir, name), limit);
 }
 pub fn fileIdentity(c: *u.Context, path: []const u8, label: []const u8) !u.Value {
     const dir = try audit.openRoot(c.io, std.fs.path.dirname(path) orelse return error.InvalidPath);
