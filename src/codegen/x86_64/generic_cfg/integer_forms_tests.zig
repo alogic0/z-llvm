@@ -7,6 +7,97 @@ const selector = @import("../generic_cfg_selector.zig");
 const verify = @import("../verify.zig");
 const encoding = @import("../../../mc/encoding.zig");
 
+test "integer forms word truncations use the first matching definition by identity and width" {
+    // This private input deliberately has duplicate definitions. Preserve the
+    // original scan's first qualifying match, including in a later block.
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\define i64 @words(i64 %a, i64 %b, i32 %c) {
+        \\entry:
+        \\  br label %defs
+        \\uses:
+        \\  %eight = zext i8 %alias to i64
+        \\  %sixteen = zext i16 %"alias" to i64
+        \\  %slot = zext i1 %01 to i64
+        \\  %named = zext i63 %"1" to i64
+        \\  %missing = zext i7 %alias to i64
+        \\  %otherdest = zext i8 %alias to i32
+        \\  %invalid = zext i8 %invalid to i64
+        \\  ret i64 %eight
+        \\defs:
+        \\  %alias = trunc i64 %a to i8
+        \\  %alias = trunc i32 %c to i8
+        \\  %alias = trunc i64 3 to i8
+        \\  %alias = trunc i64 %b to i16
+        \\  %"ali\61s" = trunc i64 @first to i8
+        \\  %alias = trunc i64 %a to i8
+        \\  %"1" = trunc i64 %b to i1
+        \\  %1 = trunc i64 %a to i1
+        \\  %1 = trunc i64 %a to i63
+        \\  %"1" = trunc i64 %b to i63
+        \\  %invalid = trunc i64 %a to i8
+        \\  br label %uses
+        \\}
+    );
+    defer module.deinit();
+    const input = module.functions.items[0];
+    const uses = input.blocks.items[1].instructions.items;
+    const defs = input.blocks.items[2].instructions.items;
+    defs[0].removed = true;
+    // Even byte-identical malformed spellings cannot prove identity.
+    defs[defs.len - 1].result = "0bad";
+    uses[uses.len - 1].kind.cast.value = .{ .named = "0bad" };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const result = (try forms.legalize(arena.allocator(), input)).?;
+    const rewritten = result.blocks.items[1].instructions.items;
+    try std.testing.expectEqual(uses.len, rewritten.len);
+    const sources = [_][]const u8{ "@first", "b", "a", "b" };
+    const masks = [_]i128{ 255, 65535, 1, std.math.maxInt(u63) };
+    for (rewritten[0..sources.len], sources, masks) |inst, source, mask| {
+        try std.testing.expect(inst.kind == .binary and inst.kind.binary.op == .@"and");
+        try std.testing.expectEqualStrings(source, inst.kind.binary.lhs.named);
+        try std.testing.expectEqual(mask, inst.kind.binary.rhs.int);
+    }
+    for (uses[sources.len..], rewritten[sources.len..]) |before, after| {
+        try std.testing.expect(after.kind == .cast);
+        try std.testing.expectEqualDeep(before.kind.cast, after.kind.cast);
+    }
+}
+
+fn unchangedWordExtension(allocator: std.mem.Allocator, input: ir.Function) !void {
+    try std.testing.expect(try forms.legalize(allocator, input) == null);
+}
+
+test "integer forms word truncation lookup allocates lazily and releases a growing index on misses and errors" {
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\define i64 @miss(i64 %word, i8 %arg) {
+        \\entry:
+        \\  %a = trunc i64 %word to i8
+        \\  %b = trunc i64 %word to i8
+        \\  %c = trunc i64 %word to i8
+        \\  %d = trunc i64 %word to i8
+        \\  %e = trunc i64 %word to i8
+        \\  %f = trunc i64 %word to i8
+        \\  %g = trunc i64 %word to i8
+        \\  %h = trunc i64 %word to i8
+        \\  %extend = zext i8 %arg to i64
+        \\  ret i64 %word
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    const input = module.functions.items[0];
+    const instructions = input.blocks.items[0].instructions.items;
+    const query = &instructions[instructions.len - 1];
+    query.removed = true;
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    try unchangedWordExtension(failing.allocator(), input);
+    try std.testing.expect(!failing.has_induced_failure);
+
+    query.removed = false;
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, unchangedWordExtension, .{input});
+}
+
 test "constant overflow and exactness facts remain closed when their inputs are poison" {
     for ([_][]const u8{
         "add nuw i64 18446744073709551615,1",

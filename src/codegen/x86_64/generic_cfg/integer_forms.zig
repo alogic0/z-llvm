@@ -111,17 +111,43 @@ fn constantPair(value: ir.BinaryInst) ?u64 {
     return @intCast(result & sem.unsignedMax());
 }
 
-fn truncatedWord(function: ir.Function, cast: ir.CastInst) ?ir.Value {
-    if (cast.op != .zext or !cast.to_ty.eql(.{ .int = 64 }) or !integer(cast.from_ty) or
-        cast.from_ty.int == 64 or cast.value != .named) return null;
-    for (function.blocks.items) |block| for (block.instructions.items) |inst| {
-        if (inst.removed or inst.result == null or !ir.identifiers.eql(inst.result.?, cast.value.named) or inst.kind != .cast) continue;
-        const source = inst.kind.cast;
-        if (source.op == .trunc and source.from_ty.eql(cast.to_ty) and source.to_ty.eql(cast.from_ty) and source.value == .named)
-            return source.value;
+const WordTruncations = struct {
+    const Key = struct { name: []const u8, bits: u16 };
+    const Context = struct {
+        pub fn hash(_: Context, key: Key) u64 {
+            return ir.identifiers.Context.hash(.{}, key.name) ^ @as(u64, key.bits);
+        }
+
+        pub fn eql(_: Context, a: Key, b: Key) bool {
+            return a.bits == b.bits and ir.identifiers.eql(a.name, b.name);
+        }
     };
-    return null;
-}
+
+    sources: std.HashMapUnmanaged(Key, []const u8, Context, std.hash_map.default_max_load_percentage) = .empty,
+    indexed: bool = false,
+
+    fn truncatedWord(words: *WordTruncations, allocator: std.mem.Allocator, function: ir.Function, cast: ir.CastInst) !?ir.Value {
+        if (cast.op != .zext or !cast.to_ty.eql(.{ .int = 64 }) or !integer(cast.from_ty) or
+            cast.from_ty.int == 64 or cast.value != .named) return null;
+        if (!words.indexed) {
+            // Search the original function, including later blocks. The first
+            // qualifying definition of each result and width wins.
+            for (function.blocks.items) |block| for (block.instructions.items) |inst| {
+                if (inst.removed or inst.kind != .cast) continue;
+                const source = inst.kind.cast;
+                if (source.op != .trunc or !source.from_ty.eql(.{ .int = 64 }) or
+                    !integer(source.to_ty) or source.to_ty.int == 64 or source.value != .named) continue;
+                const name = inst.result orelse continue;
+                if (!ir.identifiers.isValid(name)) continue;
+                const entry = try words.sources.getOrPut(allocator, .{ .name = name, .bits = source.to_ty.int });
+                if (!entry.found_existing) entry.value_ptr.* = source.value.named;
+            };
+            words.indexed = true;
+        }
+        const source = words.sources.get(.{ .name = cast.value.named, .bits = cast.from_ty.int }) orelse return null;
+        return .{ .named = source };
+    }
+};
 
 pub fn requiresNormalization(function: ir.Function) bool {
     for (function.blocks.items) |block| for (block.instructions.items) |inst| {
@@ -146,6 +172,8 @@ pub fn requiresNormalization(function: ir.Function) bool {
 
 pub fn legalize(allocator: std.mem.Allocator, function: ir.Function) !?ir.Function {
     var candidate = Candidate.init(allocator, function);
+    var words: WordTruncations = .{};
+    defer words.sources.deinit(allocator);
     var serial: forms.TemporaryNames = .{};
     defer serial.deinit(allocator);
     for (function.blocks.items, 0..) |original, block_index| {
@@ -309,7 +337,7 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function) !?ir.Functi
                     const answer = try unsigned(allocator, function, &block, &serial, cast.from_ty, wide, cast.value);
                     try finish(allocator, &block, inst, wide, cast.to_ty, answer);
                     continue;
-                } else if (truncatedWord(function, cast)) |source| {
+                } else if (try words.truncatedWord(allocator, function, cast)) |source| {
                     // zext(trunc(x)) is an ordinary word mask. This also avoids
                     // requiring a separate register carrier for the inner width.
                     try candidate.begin(&block, block_index, instruction_index);

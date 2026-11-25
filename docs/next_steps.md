@@ -1,5 +1,12 @@
 # Next steps
 
+**Select.body integer legalization.** The x86_64 integer legalizer now
+indexes word truncations on the first eligible zero extension in each pass.
+On the saved function, 2,941 searches had visited 156.9 million instruction
+slots without finding a match. The index reduced whole-selection time by
+17.1% across two alternating pairs, with identical retry outcomes, machine
+instructions and ELF bytes. [Measurements](evidence/select_body_integer_forms_20261124.md)
+
 **Select.body boundary liveness checks completed November 24, 2026.** When
 there are no address dependencies, the x86_64 selector checks a value's
 storage location before querying its liveness. Against `28297141`, two
