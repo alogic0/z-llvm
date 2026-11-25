@@ -156,6 +156,7 @@ const CoreSnapshot = struct {
     preserve_current_position_values: bool,
 
     fn init(selector: *ComposedBlockSelector) !CoreSnapshot {
+        selector_state.materializeValueSnapshot(selector);
         const values = try selector.value_snapshot_buffers.acquire(selector.allocator, selector.values.count());
         errdefer selector.value_snapshot_buffers.release(values);
         const spill_slots = try selector_state.captureSpillSlots(selector);
@@ -163,11 +164,7 @@ const CoreSnapshot = struct {
         const phi_destinations = try selector.allocator.alloc(PhiDestinationEntry, selector.phi_destinations.count());
         errdefer selector.allocator.free(phi_destinations);
 
-        var value_index: usize = 0;
-        var value_it = selector.values.iterator();
-        while (value_it.next()) |entry| : (value_index += 1) {
-            values[value_index] = .{ .name = entry.key_ptr.*, .binding = entry.value_ptr.* };
-        }
+        selector_state.captureValueUseBindings(selector, values);
         var phi_index: usize = 0;
         var phi_it = selector.phi_destinations.iterator();
         while (phi_it.next()) |entry| : (phi_index += 1) {
@@ -198,6 +195,7 @@ const CoreSnapshot = struct {
     }
 
     fn restore(snapshot: *const CoreSnapshot, selector: *ComposedBlockSelector) void {
+        selector_state.materializeValueSnapshot(selector);
         // Instructions must stop referring to speculative labels before
         // their owned storage is released.
         selector.machine.instructions.items.len = snapshot.instruction_len;
@@ -488,6 +486,12 @@ fn core_commit(comptime Authority: type, transaction: anytype) !void {
     }
     if (transaction.call_action != null and !transaction.call_action_executed)
         return error.ValueUseCallActionNotExecuted;
+    // Nested begins materialize the outer snapshot. Committing that outer
+    // transaction must leave any pending inner snapshot intact.
+    const selector = transaction.selector;
+    if (transaction.snapshot.values.len != 0 and selector.value_snapshot == .pending and
+        selector.value_snapshot.pending.entries.ptr == transaction.snapshot.values.ptr)
+        selector.value_snapshot = .ready;
     transaction.request_phase = .committed;
     transaction.lifecycle = .committed;
 }

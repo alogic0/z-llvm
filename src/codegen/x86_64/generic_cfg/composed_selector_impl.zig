@@ -137,6 +137,7 @@ pub fn tryLowerComposedCfgObserved(
 
     const start_len = machine.instructions.items.len;
     var composed = ComposedBlockSelector.init(allocator, machine);
+    composed.value_snapshot = .ready;
     selector_state.beginPhysicalBindingFacts(&composed);
     composed.rejection_observer = observer;
     composed.module_context = module_context;
@@ -676,6 +677,7 @@ pub fn tryLowerComposedBlockObserved(
 
     const start_len = machine.instructions.items.len;
     var composed = ComposedBlockSelector.init(allocator, machine);
+    composed.value_snapshot = .ready;
     selector_state.beginPhysicalBindingFacts(&composed);
     composed.rejection_observer = observer;
     composed.module_context = module_context;

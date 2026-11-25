@@ -599,6 +599,41 @@ pub const AccumulatorDefinitionSession = struct {
     }
 };
 
+fn copyValueSnapshot(
+    selector: *ComposedBlockSelector,
+    entries: []selector_types.ValueSnapshotEntry,
+    inserted: ?[]const u8,
+) void {
+    const skip = if (inserted) |name| selector.values.getPtr(name).? else null;
+    var i: usize = 0;
+    var it = selector.values.iterator();
+    while (it.next()) |entry| {
+        if (entry.value_ptr == skip) continue;
+        entries[i] = .{ .name = entry.key_ptr.*, .binding = entry.value_ptr.* };
+        i += 1;
+    }
+    std.debug.assert(i == entries.len);
+}
+
+pub fn captureValueUseBindings(selector: *ComposedBlockSelector, entries: []selector_types.ValueSnapshotEntry) void {
+    std.debug.assert(selector.value_snapshot != .pending);
+    if (entries.len == 0) return;
+    if (selector.value_snapshot == .untracked) {
+        copyValueSnapshot(selector, entries, null);
+    } else {
+        selector.value_snapshot = .{ .pending = .{ .entries = entries } };
+    }
+}
+
+pub fn materializeValueSnapshot(selector: *ComposedBlockSelector) void {
+    if (selector.value_snapshot != .pending) return;
+    const pending = selector.value_snapshot.pending;
+    // Inserting into a free bucket or tombstone leaves every older entry in
+    // its original bucket. Skipping the new entry reproduces capture order.
+    copyValueSnapshot(selector, pending.entries, pending.inserted);
+    selector.value_snapshot = .ready;
+}
+
 /// Standalone O1 authority. Its public lifecycle and snapshot semantics remain
 /// unchanged while the state-transition core is shared with O1/O2 composition.
 pub const AccumulatorDefinitionTransaction = struct {
@@ -620,15 +655,13 @@ pub const AccumulatorDefinitionTransaction = struct {
     const ValueEntry = selector_types.ValueSnapshotEntry;
 
     pub fn begin(selector: *ComposedBlockSelector) !AccumulatorDefinitionTransaction {
+        materializeValueSnapshot(selector);
         const values = try selector.value_snapshot_buffers.acquire(selector.allocator, selector.values.count());
         errdefer selector.value_snapshot_buffers.release(values);
         const spill_slots = try captureSpillSlots(selector);
         errdefer spill_slots.deinit(selector.allocator);
 
-        var value_index: usize = 0;
-        var value_it = selector.values.iterator();
-        while (value_it.next()) |entry| : (value_index += 1)
-            values[value_index] = .{ .name = entry.key_ptr.*, .binding = entry.value_ptr.* };
+        copyValueSnapshot(selector, values, null);
         return .{
             .selector = selector,
             .instruction_len = selector.machine.instructions.items.len,
@@ -739,6 +772,7 @@ pub const AccumulatorDefinitionTransaction = struct {
     }
 
     fn restore(transaction: *AccumulatorDefinitionTransaction, lifecycle: Lifecycle) void {
+        materializeValueSnapshot(transaction.selector);
         transaction.selector.machine.instructions.items.len = transaction.instruction_len;
         transaction.selector.values.clearRetainingCapacity();
         for (transaction.values) |entry|
@@ -929,9 +963,15 @@ fn putValueBinding(
 ) !void {
     var next_dependencies = selector.address_dependencies;
     try updateAddressDependenciesForBinding(&next_dependencies, name, binding.loc);
+    // Even replacement reserves one unused slot and can rehash.
+    if (selector.value_snapshot == .pending and
+        (selector.values.unmanaged.available == 0 or selector.value_snapshot.pending.inserted != null))
+        materializeValueSnapshot(selector);
     try selector.values.ensureUnusedCapacity(1);
     const before = if (selector.values.get(name)) |old| old.loc else null;
+    if (before != null) materializeValueSnapshot(selector);
     selector.values.putAssumeCapacity(name, binding);
+    if (selector.value_snapshot == .pending) selector.value_snapshot.pending.inserted = name;
     selector.physical_binding_facts.change(before, binding.loc);
     selector.address_dependencies = next_dependencies;
 }
@@ -940,6 +980,7 @@ pub fn removeValueBinding(selector: *ComposedBlockSelector, name: []const u8) bo
     var next_dependencies = selector.address_dependencies;
     next_dependencies.removeOwner(name);
     const before = if (selector.values.get(name)) |old| old.loc else null;
+    if (before != null) materializeValueSnapshot(selector);
     const removed = selector.values.remove(name);
     if (removed) selector.physical_binding_facts.change(before, null);
     selector.address_dependencies = next_dependencies;

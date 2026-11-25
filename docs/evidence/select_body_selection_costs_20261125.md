@@ -23,3 +23,16 @@ Three legalizer passes repeatedly searched the same immutable module table. Of 3
 | Candidate first | 35.407 s | 26.663 s | 8.490 s | 0.329 s |
 
 Whole selection time fell 24.24% across these pairs. The two savings of 8.573 s and 8.744 s exceeded the 0.789 s largest same-binary difference. Output bytes and retry decisions matched in all four runs. The three legalizers made 1,030 additional allocations totalling 147,574 additional bytes per run. Peak process RSS rose by 184 KiB and 1,132 KiB in the two pairs. All 31 focused tests passed in both build modes. The accepted four runs are under `local-state/validations/select-body-named-types-20261125/batch-01/timing-02/`. The first timing preflight stopped before executing a role when the executable's reported disk allocation changed by one block. Its complete content hash and length matched the production build.
+
+## Value-use transaction snapshots
+
+Before a value-use transaction, the selector reserved storage and copied every value binding in hash-table iteration order so it could restore the original state on failure. In the diagnostic, 6,119 transactions committed without a value write, and 35,686 committed after adding a single new name without growing the table. Those two groups copied 126.37 GB of binding records in 8.831 s.
+
+The selector still reserves the snapshot buffer up front. For a tracked transaction it can defer the copy through one insertion into an available hash-table bucket, because that insertion leaves every original entry in place. Before a rehash, overwrite, removal, second insertion, nested transaction or rollback, it can reconstruct the original snapshot in order, skipping the newly inserted binding. A clean commit releases the unused buffer. The dedicated accumulator transactions and manually constructed selectors retain their original capture behavior. Tests compare eager and deferred restoration with colliding keys, a tombstone, nesting and allocation failures. [Transaction snapshots](../../src/codegen/x86_64/generic_cfg/value_use/core.zig) · [Binding updates and restoration](../../src/codegen/x86_64/generic_cfg/composed_selector_state.zig)
+
+| Run order | Selection before | Selection after | Block lowering before | Block lowering after |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline first | 29.671 s | 20.512 s | 20.858 s | 12.078 s |
+| Candidate first | 27.632 s | 20.867 s | 19.121 s | 12.574 s |
+
+Across both pairs, selection time fell 27.79% and block lowering fell 38.34%. Both gains in selection time, 9.159 s and 6.766 s, exceeded the 2.039 s largest same-binary difference. Peak RSS was 352 and 344 KiB lower. All four machine and ELF outputs and retry sequences matched. Both focused build modes passed all 624 tests. Raw counts, source identities and ordinary timings are under `local-state/validations/select-body-value-snapshot-20261125/batch-01/`.

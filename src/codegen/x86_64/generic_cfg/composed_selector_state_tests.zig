@@ -17,6 +17,7 @@ test "generic cfg selector snapshot workspace preserves nested snapshots and reu
     defer machine.deinit(std.testing.allocator);
     var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
     defer selector.deinit();
+    selector.value_snapshot = .ready;
     selector_state.beginPhysicalBindingFacts(&selector);
     try selector_state.bindValueLoc(&selector, "root", .rax);
     const Transaction = @import("composed_selector_value_use_transaction.zig").ValueUseTransaction;
@@ -45,6 +46,167 @@ test "generic cfg selector snapshot workspace preserves nested snapshots and reu
         try reused.rollback();
         try std.testing.expectEqual(ValueLoc.rax, selector_state.valueLoc(&selector, "root").?);
     }
+}
+
+const ValueTransaction = @import("composed_selector_value_use_transaction.zig").ValueUseTransaction;
+
+test "generic cfg selector deferred snapshot preserves colliding bucket order across rollback" {
+    var machine = MachineFunction.init("snapshot-order", .{ .int = 64 });
+    defer machine.deinit(std.testing.allocator);
+    var eager = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer eager.deinit();
+    var tracked = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer tracked.deinit();
+    tracked.value_snapshot = .ready;
+
+    try tracked.values.ensureTotalCapacity(8);
+    try eager.values.ensureTotalCapacity(8);
+    // Force a cluster and remove its first key. The next key enters its
+    // tombstone ahead of older bindings, so truncating the iterator is wrong.
+    const mask = tracked.values.capacity() - 1;
+    var storage: [5][20]u8 = undefined;
+    var names: [5][]const u8 = undefined;
+    var i: usize = 0;
+    var n: usize = 0;
+    while (i < names.len) : (n += 1) {
+        const name = try std.fmt.bufPrint(&storage[i], "bucket-{d}", .{n});
+        if ((std.hash_map.hashString(name) & mask) != 1) continue;
+        names[i] = name;
+        i += 1;
+    }
+    for ([_]*ComposedBlockSelector{ &eager, &tracked }) |sel| {
+        for (names[0..3]) |name| try selector_state.bindValueLoc(sel, name, .rax);
+        try std.testing.expect(selector_state.removeValueBinding(sel, names[0]));
+        var tx = try ValueTransaction.begin(sel);
+        defer tx.deinit();
+        try selector_state.bindValueLoc(sel, names[3], .eax);
+        if (sel == &tracked) try std.testing.expectEqualStrings(names[3], sel.value_snapshot.pending.inserted.?);
+        try selector_state.bindValueLoc(sel, names[4], .eax);
+        if (sel == &tracked) try std.testing.expect(sel.value_snapshot == .ready);
+        try selector_state.bindValueLoc(sel, names[1], .eax);
+        try std.testing.expect(selector_state.removeValueBinding(sel, names[2]));
+        try tx.rollback();
+        try std.testing.expectEqual(@as(usize, 2), tx.snapshot.values.len);
+        for (tx.snapshot.values, names[1..3]) |entry, expected| {
+            try std.testing.expectEqualStrings(expected, entry.name);
+            try std.testing.expectEqual(ValueLoc.rax, entry.binding.loc);
+        }
+    }
+    var old = eager.values.iterator();
+    var actual = tracked.values.iterator();
+    while (old.next()) |expected| {
+        const entry = actual.next() orelse return error.MissingBinding;
+        try std.testing.expectEqualStrings(expected.key_ptr.*, entry.key_ptr.*);
+        try std.testing.expectEqualDeep(expected.value_ptr.*, entry.value_ptr.*);
+    }
+    try std.testing.expect(actual.next() == null);
+}
+
+test "generic cfg selector deferred snapshot preserves nested transaction owners" {
+    var machine = MachineFunction.init("snapshot-owners", .{ .int = 64 });
+    defer machine.deinit(std.testing.allocator);
+    var sel = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer sel.deinit();
+    sel.value_snapshot = .ready;
+    try selector_state.bindValueLoc(&sel, "root", .rax);
+    {
+        var outer = try ValueTransaction.begin(&sel);
+        defer outer.deinit();
+        try outer.seal();
+        try outer.prepare();
+        try outer.materializeAll();
+        var inner = try ValueTransaction.begin(&sel);
+        defer inner.deinit();
+        try std.testing.expect(sel.value_snapshot.pending.entries.ptr == inner.snapshot.values.ptr);
+        try outer.commit();
+        try std.testing.expect(sel.value_snapshot.pending.entries.ptr == inner.snapshot.values.ptr);
+        try selector_state.bindValueLoc(&sel, "temporary", .eax);
+        // Deinitializing the active inner transaction rolls its insertion back.
+    }
+    try std.testing.expect(!sel.values.contains("temporary"));
+    {
+        var acc = try selector_state.AccumulatorDefinitionTransaction.begin(&sel);
+        defer acc.deinit();
+        try selector_state.bindValueLoc(&sel, "between", .eax);
+        var inner = try ValueTransaction.begin(&sel);
+        defer inner.deinit();
+        try selector_state.bindValueLoc(&sel, "temporary", .eax);
+        try acc.rollback();
+        try std.testing.expect(sel.value_snapshot == .ready);
+        try std.testing.expect(!sel.values.contains("between"));
+        try inner.rollback();
+        try std.testing.expect(sel.values.contains("between"));
+        try std.testing.expect(!sel.values.contains("temporary"));
+    }
+    // A commit on the current pending buffer discards the copy and keeps
+    // the new binding. Subsequent transactions may reuse its reserved space.
+    {
+        var committed = try ValueTransaction.begin(&sel);
+        defer committed.deinit();
+        try committed.seal();
+        try committed.prepare();
+        try committed.materializeAll();
+        try selector_state.bindValueLoc(&sel, "committed", .eax);
+        try committed.commit();
+        try std.testing.expect(sel.value_snapshot == .ready);
+    }
+    try std.testing.expect(sel.values.contains("committed"));
+}
+
+test "generic cfg selector deferred snapshot survives failed nested begin and rehashing reserve" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const alloc = failing.allocator();
+    var machine = MachineFunction.init("snapshot-failures", .{ .int = 64 });
+    defer machine.deinit(alloc);
+    var sel = ComposedBlockSelector.init(alloc, &machine);
+    defer sel.deinit();
+    sel.value_snapshot = .ready;
+    try selector_state.bindValueLoc(&sel, "root", .rax);
+    var key_storage: [32][8]u8 = undefined;
+    var i: usize = 0;
+    while (sel.values.unmanaged.available > 1) : (i += 1) {
+        const key = try std.fmt.bufPrint(&key_storage[i], "{d}", .{i});
+        try selector_state.bindValueLoc(&sel, key, .eax);
+    }
+    const count = sel.values.count();
+    const cap = sel.values.capacity();
+    for ([_]enum { nested, replace, grow }{ .nested, .replace, .grow }) |scenario| {
+        var tx = try ValueTransaction.begin(&sel);
+        defer tx.deinit();
+        try selector_state.bindValueLoc(&sel, "last", .eax);
+        try std.testing.expect(sel.value_snapshot == .pending);
+        try std.testing.expectEqual(@as(u32, 0), sel.values.unmanaged.available);
+        failing.fail_index = failing.alloc_index;
+        switch (scenario) {
+            .nested => try std.testing.expectError(error.OutOfMemory, ValueTransaction.begin(&sel)),
+            .replace => try std.testing.expectError(error.OutOfMemory, selector_state.bindValueLoc(&sel, "root", .eax)),
+            .grow => {
+                failing.fail_index = std.math.maxInt(usize);
+                try selector_state.bindValueLoc(&sel, "root", .eax);
+                try std.testing.expect(sel.values.capacity() > cap);
+            },
+        }
+        failing.fail_index = std.math.maxInt(usize);
+        try std.testing.expect(sel.value_snapshot == .ready);
+        try tx.rollback();
+        try std.testing.expectEqual(count, sel.values.count());
+        try std.testing.expectEqual(ValueLoc.rax, sel.values.get("root").?.loc);
+        try std.testing.expect(!sel.values.contains("last"));
+    }
+}
+
+test "generic cfg selector manual value snapshot preserves direct binding writes" {
+    var machine = MachineFunction.init("manual-snapshot", .{ .int = 64 });
+    defer machine.deinit(std.testing.allocator);
+    var sel = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer sel.deinit();
+    selector_state.beginPhysicalBindingFacts(&sel);
+    try selector_state.bindValueLoc(&sel, "root", .rax);
+    var tx = try ValueTransaction.begin(&sel);
+    defer tx.deinit();
+    sel.values.getPtr("root").?.loc = .eax;
+    try tx.rollback();
+    try std.testing.expectEqual(ValueLoc.rax, sel.values.get("root").?.loc);
 }
 
 fn snapshotWorkspaceAllocationCase(allocator: std.mem.Allocator) !void {

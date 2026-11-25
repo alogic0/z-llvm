@@ -65,6 +65,15 @@ pub const ComposedBlockSelector = struct {
     eflags_semantics: std.ArrayList(EflagsSemanticRecord) = .empty,
     accumulator_domain: AccumulatorDomain = .{},
     value_snapshot_buffers: selector_types.ValueSnapshotBuffers = .{},
+    // Only the production constructors guarantee that all binding writes are tracked.
+    value_snapshot: union(enum) {
+        untracked,
+        ready,
+        pending: struct {
+            entries: []selector_types.ValueSnapshotEntry,
+            inserted: ?[]const u8 = null,
+        },
+    } = .untracked,
     physical_binding_facts: selector_types.PhysicalBindingFacts = .{},
     address_dependencies: AddressDependencyDomain = .{},
     // One namespace per function/rewrite selector instance; never reset while

@@ -1,9 +1,10 @@
 # Next steps
 
-**Select.body selection costs.** Three x86_64 legalizer passes now remember
-named-type lookups for the duration of a pass. Whole selection time fell 24.24%
-on top of the scratch-register improvement, with identical machine and ELF
-bytes and retry decisions. [Paired measurements](evidence/select_body_selection_costs_20261125.md)
+**Select.body selection costs.** Value-use transactions now defer copying
+unchanged bindings through one insertion. On the saved function this reduced
+whole selection by a further 27.79% after the scratch-register and named-type
+changes. Machine instructions, ELF bytes and retry decisions matched in both
+run orders. [Paired measurements](evidence/select_body_selection_costs_20261125.md)
 
 **Select.body register conflicts.** The x86_64 selector now uses its existing
 scalar and pair counts to skip searches of provably empty registers. On the

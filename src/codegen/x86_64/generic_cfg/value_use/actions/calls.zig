@@ -610,6 +610,7 @@ fn mutateCallSourceForTest(
     }
     const request_index = transaction.call_test_argument_index;
     const name = try transaction.requests[request_index].source.named.slice(&transaction.selector.value_use_names);
+    selector_state.materializeValueSnapshot(transaction.selector);
     transaction.selector.values.getPtr(name).?.vreg.index += 1;
 }
 

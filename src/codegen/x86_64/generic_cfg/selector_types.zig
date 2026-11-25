@@ -100,9 +100,8 @@ pub const ValueBinding = struct {
 
 pub const ValueSnapshotEntry = struct { name: []const u8, binding: ValueBinding };
 
-/// Reuse storage only. Every capture overwrites its entire borrowed slice, and
-/// simultaneous snapshots always hold distinct buffers. Inactive contents are
-/// never read; names remain borrowed exactly as in ordinary snapshot arrays.
+/// Simultaneous nonempty snapshots hold distinct allocations until release.
+/// A snapshot fills its reserved slice before any restore can read it.
 pub const ValueSnapshotBuffers = struct {
     buffers: std.ArrayList(Buffer) = .empty,
     const Buffer = struct { entries: []ValueSnapshotEntry, in_use: bool };
