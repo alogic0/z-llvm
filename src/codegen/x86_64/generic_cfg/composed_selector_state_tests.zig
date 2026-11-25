@@ -126,6 +126,63 @@ const allocateSelectorIntervals = stage2_planning.allocateSelectorIntervals;
 const stage2SpillReservedBytes = stage2_planning.stage2SpillReservedBytes;
 const selectorValueMetadata = stage2_planning.selectorValueMetadata;
 
+test "generic cfg selector scratch availability accounts for register aliases and indexed stack pointers" {
+    for ([_]bool{ false, true }) |tracked| {
+        var machine = MachineFunction.init("scratch-availability", .{ .int = 64 });
+        defer machine.deinit(std.testing.allocator);
+        var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+        defer selector.deinit();
+        if (tracked) selector_state.beginPhysicalBindingFacts(&selector);
+        const free = selector_state.scratchRegIsProvenFree;
+
+        try selector_state.bindValueLoc(&selector, "pair", .{ .arg128 = .{ .lo = .rdi, .hi = .rsi } });
+        try selector_state.bindValueLoc(&selector, "alias", .{ .scratch32 = .rdi });
+        try std.testing.expect(!free(&selector, .rdi) and !free(&selector, .rsi));
+        try std.testing.expect(selector_state.removeValueBinding(&selector, "pair"));
+        try std.testing.expect(!free(&selector, .rdi) and free(&selector, .rsi));
+
+        var table: selector_types.ReadOnlyTablePtrLoc = .{
+            .storage = .{ .reg = .r9 },
+            .symbol = "@table",
+            .shape = @import("../constant_table.zig").Description.i16_128,
+        };
+        try selector_state.bindValueLoc(&selector, "table", .{ .readonly_table_ptr = table });
+        try std.testing.expect(!free(&selector, .r9));
+        table.storage = .{ .spill = .slot0 };
+        try selector_state.bindValueLoc(&selector, "table", .{ .readonly_table_ptr = table });
+        try std.testing.expect(free(&selector, .r9));
+
+        // An indexed pointer reserves its index register even without a scalar binding.
+        try selector_state.bindValueLoc(&selector, "address", .{ .stack_i32_ptr = .{
+            .disp = 4,
+            .index = .{ .reg = .r8, .name = "index" },
+        } });
+        try std.testing.expect(!free(&selector, .r8));
+        try std.testing.expect(free(&selector, .rcx));
+        try selector_state.bindValueLoc(&selector, "index", .{ .arg64 = .r8 });
+        try std.testing.expect(!free(&selector, .r8));
+        {
+            var transaction = try @import("composed_selector_value_use_transaction.zig").ValueUseTransaction.begin(&selector);
+            defer transaction.deinit();
+            try std.testing.expect(selector_state.removeValueBinding(&selector, "address"));
+            try std.testing.expect(!free(&selector, .r8));
+            try std.testing.expect(selector_state.removeValueBinding(&selector, "index"));
+            try std.testing.expect(free(&selector, .r8));
+            try transaction.rollback();
+        }
+        try std.testing.expect(selector_state.removeValueBinding(&selector, "index"));
+        try std.testing.expect(!free(&selector, .r8));
+        {
+            var transaction = try selector_state.AccumulatorDefinitionTransaction.begin(&selector);
+            defer transaction.deinit();
+            try selector_state.bindValueLoc(&selector, "address", .{ .stack_i32_ptr = .{ .disp = 4 } });
+            try std.testing.expect(free(&selector, .r8));
+            try transaction.rollback();
+        }
+        try std.testing.expect(!free(&selector, .r8));
+    }
+}
+
 test "generic cfg selector register conflict status distinguishes empty, expired and live aliases" {
     for ([_]bool{ false, true }) |tracked| {
         var machine = MachineFunction.init("register-conflicts", .{ .int = 64 });

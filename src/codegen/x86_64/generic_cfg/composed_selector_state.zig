@@ -2135,6 +2135,9 @@ pub fn framelessScalarImmediateScratch(selector: *const ComposedBlockSelector) !
 }
 
 pub fn scratchRegIsProvenFree(selector: *const ComposedBlockSelector, reg: ArgReg) bool {
+    // Indexed stack pointers also reserve their index register.
+    if (selector.physical_binding_facts.active and selector.address_dependencies.count() == 0)
+        return selector.physical_binding_facts.scalarEmpty(reg) and selector.physical_binding_facts.pairEmpty(reg);
     var it = selector.values.iterator();
     while (it.next()) |entry| {
         switch (entry.value_ptr.loc) {

@@ -1,5 +1,10 @@
 # Next steps
 
+**Select.body selection costs.** The x86_64 selector uses tracked register
+occupancy to answer scratch-register queries when there are no indexed-address
+dependencies. This reduced whole selection time by 9.94% on the saved function
+and preserved the emitted bytes and retry decisions. [Paired measurements](evidence/select_body_selection_costs_20261125.md)
+
 **Select.body register conflicts.** The x86_64 selector now uses its existing
 scalar and pair counts to skip searches of provably empty registers. On the
 saved function, block lowering fell 5.54% and whole selection fell 3.30%
