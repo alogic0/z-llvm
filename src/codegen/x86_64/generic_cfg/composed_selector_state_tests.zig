@@ -174,6 +174,73 @@ test "generic cfg selector physical boundary spills occupied register classes wi
     }
 }
 
+test "generic cfg selector physical boundary spills mixed bindings in iterator order" {
+    const table: selector_types.ReadOnlyTablePtrLoc = .{
+        .storage = .{ .reg = .r9 },
+        .symbol = "@table",
+        .shape = @import("../constant_table.zig").Description.i16_128,
+    };
+    var table_in_memory = table;
+    table_in_memory.storage = .{ .spill = .slot10 };
+    for ([_]bool{ false, true }) |with_dependency| {
+        var machine = MachineFunction.init("mixed-boundary", .{ .int = 64 });
+        defer machine.deinit(std.testing.allocator);
+        var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+        defer selector.deinit();
+        var plan = SelectorAllocationPlan.init(std.testing.allocator);
+        defer plan.deinit();
+        selector.allocation_plan = &plan;
+        selector.current_position = 2;
+        selector.stack_frame_bytes = 64;
+        selector_state.beginPhysicalBindingFacts(&selector);
+        const Binding = struct { name: []const u8, loc: ValueLoc, end: usize };
+        const bindings = [_]Binding{
+            .{ .name = "memory-table", .loc = .{ .readonly_table_ptr = table_in_memory }, .end = 4 },
+            .{ .name = "value", .loc = .{ .scratch64 = .r8 }, .end = 3 },
+            .{ .name = "index", .loc = .{ .arg64 = .rdi }, .end = 2 },
+            .{ .name = "dead-spill", .loc = .{ .spill64 = .slot8 }, .end = 1 },
+            .{ .name = "register-table", .loc = .{ .readonly_table_ptr = table }, .end = 4 },
+        };
+        for (bindings) |binding| {
+            try selector_state.bindValueLoc(&selector, binding.name, binding.loc);
+            try plan.interval_ends.put(binding.name, binding.end);
+        }
+        if (with_dependency) {
+            // A live address keeps its expired index in the spill population.
+            try selector_state.bindValueLoc(&selector, "address", .{ .stack_i32_ptr = .{
+                .disp = 4,
+                .index = .{ .reg = .rdi, .name = "index" },
+            } });
+            try plan.interval_ends.put("address", 4);
+        }
+
+        // Each spill reserves space before replacing its binding. Keep iterator order stable.
+        try selector.values.ensureUnusedCapacity(1);
+        var expected: [3]x86_64_machine.Instruction = undefined;
+        var count: usize = 0;
+        var keys = selector.values.keyIterator();
+        while (keys.next()) |name| {
+            const reg: x86_64_types.ArgReg = if (std.mem.eql(u8, name.*, "value"))
+                .r8
+            else if (std.mem.eql(u8, name.*, "register-table"))
+                .r9
+            else if (with_dependency and std.mem.eql(u8, name.*, "index"))
+                .rdi
+            else
+                continue;
+            expected[count] = .{ .spill_arg64_rsp = .{ .reg = reg, .frame_index = selector_state.spillFrameIndex(count) } };
+            count += 1;
+        }
+        try std.testing.expectEqual(@as(usize, if (with_dependency) 3 else 2), count);
+        try selector_state.spillLiveValuesForCfgBoundary(&selector);
+        try std.testing.expectEqualSlices(x86_64_machine.Instruction, expected[0..count], machine.instructions.items);
+        try std.testing.expectEqualDeep(table_in_memory, selector_state.valueLoc(&selector, "memory-table").?.readonly_table_ptr);
+        try std.testing.expectEqual(ValueLoc{ .spill64 = .slot8 }, selector_state.valueLoc(&selector, "dead-spill").?);
+        if (!with_dependency)
+            try std.testing.expectEqual(ValueLoc{ .arg64 = .rdi }, selector_state.valueLoc(&selector, "index").?);
+    }
+}
+
 test "generic cfg selector physical boundary validates populated dependencies with zero register occupants" {
     var machine = MachineFunction.init("boundary-dependencies", .{ .int = 64 });
     defer machine.deinit(std.testing.allocator);

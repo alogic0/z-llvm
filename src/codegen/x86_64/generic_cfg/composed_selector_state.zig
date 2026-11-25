@@ -3173,19 +3173,31 @@ pub fn spillLiveValuesForCfgBoundary(selector: *ComposedBlockSelector) !void {
 }
 
 fn liveRegisterValueName(selector: *const ComposedBlockSelector) !?[]const u8 {
-    // A populated dependency domain validates bindings even at non-register locations.
-    if (selector.address_dependencies.count() == 0 and selector.physical_binding_facts.allRegistersEmpty()) return null;
+    if (selector.address_dependencies.count() == 0) {
+        if (selector.physical_binding_facts.allRegistersEmpty()) return null;
+        var it = selector.values.iterator();
+        while (it.next()) |entry| {
+            if (isBoundaryRegisterLocation(entry.value_ptr.loc) and try valueIsLiveAfterCurrent(selector, entry.key_ptr.*))
+                return entry.key_ptr.*;
+        }
+        return null;
+    }
 
+    // Populated dependencies validate bindings even at non-register locations.
     var it = selector.values.iterator();
     while (it.next()) |entry| {
-        if (!try valueIsLiveAfterCurrent(selector, entry.key_ptr.*)) continue;
-        switch (entry.value_ptr.loc) {
-            .arg32, .arg64, .arg128, .eax, .rax, .scratch32, .scratch64, .scratch128, .xmm => return entry.key_ptr.*,
-            .readonly_table_ptr => |ptr| if (ptr.storage == .reg) return entry.key_ptr.*,
-            .stack_scalar, .stack128, .stack128_value, .stack_i32_array, .stack_i32_ptr, .stack_f32_pair_ptr, .spill64, .spill128, .spill_fp, .spill_vector, .aggregate_sse => {},
-        }
+        if (try valueIsLiveAfterCurrent(selector, entry.key_ptr.*) and isBoundaryRegisterLocation(entry.value_ptr.loc))
+            return entry.key_ptr.*;
     }
     return null;
+}
+
+fn isBoundaryRegisterLocation(loc: ValueLoc) bool {
+    return switch (loc) {
+        .arg32, .arg64, .arg128, .eax, .rax, .scratch32, .scratch64, .scratch128, .xmm => true,
+        .readonly_table_ptr => |ptr| ptr.storage == .reg,
+        .stack_scalar, .stack128, .stack128_value, .stack_i32_array, .stack_i32_ptr, .stack_f32_pair_ptr, .spill64, .spill128, .spill_fp, .spill_vector, .aggregate_sse => false,
+    };
 }
 
 pub fn resolvePairValue(selector: *const ComposedBlockSelector, value: ir.Value) ?RegPair {

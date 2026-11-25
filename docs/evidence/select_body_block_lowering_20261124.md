@@ -39,7 +39,7 @@ A fifth replay counted the physical register bindings and address dependencies a
 | Zero | 4,216 | 117,275,345 | 0 |
 | One or more | 2,307 | 67,815,666 | 217 |
 
-The zero-binding group accounts for 63.4% of entry visits. The selector already maintains counts for the accumulator, scalar registers, register pairs and XMM registers. The scalar counts include register-backed read-only table pointers. When these counts are active and all zero, and the address-dependency table is empty, the search can return immediately. A populated dependency table requires the original search to validate bindings and report errors. Inactive counts also require the original search. [Physical binding accounting](../../src/codegen/x86_64/generic_cfg/selector_types.zig)
+The zero-binding group accounts for 63.4% of entry visits. The selector already maintains counts for the accumulator, scalar registers, register pairs and XMM registers. The scalar counts include register-backed read-only table pointers. When these counts are active and all zero, and the address-dependency table is empty, the search can return immediately. Inactive counts require a scan to determine whether a register needs spilling. A populated dependency table also requires the scan to validate bindings and report errors. [Physical binding accounting](../../src/codegen/x86_64/generic_cfg/selector_types.zig)
 
 ## Replay and output checks
 
@@ -61,3 +61,18 @@ The early return reduced block-lowering time by **23.0%** and whole-selection ti
 Percentages compare the summed times across both pairs. The guard saved 8.93–9.66 s in block lowering and 9.09–9.71 s in whole selection. The largest difference between runs of the same binary was 1.04 s for lowering and 0.97 s for selection. Peak resident memory was 408 KiB lower with the guard in each pair.
 
 All four runs matched on canonical machine instructions, the complete ELF object, selection owners and input context. All eight retry outcomes and their refusal locations matched the original replay. Focused Debug and ReleaseFast tests cover actual spills for every register class and register-backed table pointers, dead bindings, inactive counts, rollback, and errors in populated dependency tables. The comparison and validation records are under `local-state/validations/select-body-register-guard-20261124/batch-01/`.
+
+## Checking storage before liveness
+
+The 2,307 searches that remained after the register guard visited 67,815,666 entries. Only 3,707 of those visits reached register-backed values. When the address-dependency table is empty, the selector now checks the storage location first and queries liveness only for a register-backed value. This preserves the iteration order and skips the liveness query on the other 67,811,959 visits in the profile. With address dependencies present, the selector still checks liveness first on every visited entry, including memory-backed values that can expose a dependency error. [Boundary search](../../src/codegen/x86_64/generic_cfg/composed_selector_state.zig)
+
+Against `28297141`, which already includes the register guard, the change reduced block-lowering time by **14.1%** and whole-selection time by **9.9%** on the same saved function. Four fresh CPU 6 processes ran with matched ReleaseFast builds and the same coarse timers.
+
+| Run order | Baseline block lowering | Candidate block lowering | Baseline selection | Candidate selection |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline then candidate | 30.839 s | 26.454 s | 57.317 s | 51.437 s |
+| Candidate then baseline | 32.428 s | 27.892 s | 58.736 s | 53.160 s |
+
+The percentages compare summed times across the two pairs. The smaller paired savings were 4.38 s for block lowering and 5.58 s for whole selection. The largest differences between runs of the same binary were 1.59 s and 1.72 s respectively. Peak resident memory increased by 188 KiB and 196 KiB in the two pairs.
+
+The four runs matched the accepted machine and ELF bytes, owner manifest, input context, selection counters and all eight retry outcomes and refusal locations. A focused spill-order test mixes live and dead values, both storage forms of a read-only table pointer, and an index kept live by an address dependency. The local timing and validation records are under `local-state/validations/select-body-location-first-20261124/batch-01/`.

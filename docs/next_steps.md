@@ -1,5 +1,12 @@
 # Next steps
 
+**Select.body boundary liveness checks completed November 24, 2026.** When
+there are no address dependencies, the x86_64 selector checks a value's
+storage location before querying its liveness. Against `28297141`, two
+alternating pairs on the saved function reduced block-lowering time by 14.1%
+and whole-selection time by 9.9%. Retry outcomes, spill order and emitted
+bytes matched. [Location-first benchmark](evidence/select_body_block_lowering_20261124.md#checking-storage-before-liveness)
+
 **Select.body register search completed November 24, 2026.** The x86_64
 selector skips the boundary scan when active counts prove all physical
 registers are empty and there are no address dependencies. On the saved
