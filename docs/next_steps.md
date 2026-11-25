@@ -1,5 +1,11 @@
 # Next steps
 
+**Select.body register conflicts.** The x86_64 selector now uses its existing
+scalar and pair counts to skip searches of provably empty registers. On the
+saved function, block lowering fell 5.54% and whole selection fell 3.30%
+across the two run orders. All emitted bytes and ordered retry outcomes
+matched. [GEP profile and paired measurements](evidence/select_body_gep_20261125.md)
+
 **Select.body integer legalization.** The x86_64 integer legalizer now
 indexes word truncations on the first eligible zero extension in each pass.
 On the saved function, 2,941 searches had visited 156.9 million instruction

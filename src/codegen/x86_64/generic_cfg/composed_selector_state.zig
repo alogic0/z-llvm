@@ -1128,6 +1128,7 @@ pub fn regHasOnlyExpiredConflicts(selector: *const ComposedBlockSelector, reg: A
 
 pub fn regConflictStatus(selector: *const ComposedBlockSelector, reg: ArgReg) ?bool {
     const plan = selector.allocation_plan orelse return null;
+    if (selector.physical_binding_facts.scalarEmpty(reg) and selector.physical_binding_facts.pairEmpty(reg)) return null;
     var saw_conflict = false;
     var all_expired = true;
 

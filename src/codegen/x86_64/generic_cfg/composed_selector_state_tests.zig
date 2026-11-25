@@ -126,6 +126,50 @@ const allocateSelectorIntervals = stage2_planning.allocateSelectorIntervals;
 const stage2SpillReservedBytes = stage2_planning.stage2SpillReservedBytes;
 const selectorValueMetadata = stage2_planning.selectorValueMetadata;
 
+test "generic cfg selector register conflict status distinguishes empty, expired and live aliases" {
+    for ([_]bool{ false, true }) |tracked| {
+        var machine = MachineFunction.init("register-conflicts", .{ .int = 64 });
+        defer machine.deinit(std.testing.allocator);
+        var plan = SelectorAllocationPlan.init(std.testing.allocator);
+        defer plan.deinit();
+        var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+        defer selector.deinit();
+        if (tracked) selector_state.beginPhysicalBindingFacts(&selector);
+        selector.current_position = 2;
+        try selector_state.bindValueLoc(&selector, "pair", .{ .scratch128 = .{ .lo = .rdi, .hi = .r8 } });
+        try plan.interval_ends.put("pair", 1);
+        try std.testing.expectEqual(@as(?bool, null), selector_state.regConflictStatus(&selector, .rdi));
+        selector.allocation_plan = &plan;
+        try std.testing.expectEqual(@as(?bool, true), selector_state.regConflictStatus(&selector, .rdi));
+        try std.testing.expectEqual(@as(?bool, true), selector_state.regConflictStatus(&selector, .r8));
+
+        try selector_state.bindValueLoc(&selector, "alias", .{ .arg32 = .r8 });
+        try plan.interval_ends.put("alias", 2);
+        try std.testing.expectEqual(@as(?bool, false), selector_state.regConflictStatus(&selector, .r8));
+        try std.testing.expectEqual(@as(?bool, true), selector_state.regConflictStatus(&selector, .rdi));
+        var table: selector_types.ReadOnlyTablePtrLoc = .{
+            .storage = .{ .reg = .r9 },
+            .symbol = "@table",
+            .shape = @import("../constant_table.zig").Description.i16_128,
+        };
+        try selector_state.bindValueLoc(&selector, "table", .{ .readonly_table_ptr = table });
+        // A register-backed table with no interval has an unresolved conflict.
+        try std.testing.expectEqual(@as(?bool, false), selector_state.regConflictStatus(&selector, .r9));
+        try std.testing.expectEqual(@as(?bool, null), selector_state.regConflictStatus(&selector, .rcx));
+
+        var transaction = try @import("composed_selector_value_use_transaction.zig").ValueUseTransaction.begin(&selector);
+        defer transaction.deinit();
+        table.storage = .{ .spill = .slot0 };
+        try selector_state.bindValueLoc(&selector, "table", .{ .readonly_table_ptr = table });
+        try std.testing.expect(selector_state.removeValueBinding(&selector, "alias"));
+        try std.testing.expectEqual(@as(?bool, null), selector_state.regConflictStatus(&selector, .r9));
+        try std.testing.expectEqual(@as(?bool, true), selector_state.regConflictStatus(&selector, .r8));
+        try transaction.rollback();
+        try std.testing.expectEqual(@as(?bool, false), selector_state.regConflictStatus(&selector, .r9));
+        try std.testing.expectEqual(@as(?bool, false), selector_state.regConflictStatus(&selector, .r8));
+    }
+}
+
 test "generic cfg selector physical boundary spills occupied register classes with tracked and untracked facts" {
     const table: selector_types.ReadOnlyTablePtrLoc = .{
         .storage = .{ .reg = .r9 },
