@@ -961,6 +961,7 @@ pub fn bindResultLoc(selector: *ComposedBlockSelector, name: []const u8, actual:
 pub fn beginPhysicalBindingFacts(selector: *ComposedBlockSelector) void {
     std.debug.assert(selector.values.count() == 0);
     selector.last_scalar_names = @splat(null);
+    selector.last_accumulator_name = null;
     selector.physical_binding_facts = .{ .active = true };
 }
 
@@ -970,8 +971,12 @@ pub fn restorePhysicalBindingFacts(selector: *ComposedBlockSelector) void {
     if (!selector.physical_binding_facts.active) return;
     var restored: selector_types.PhysicalBindingFacts = .{ .active = true };
     selector.last_scalar_names = @splat(null);
+    selector.last_accumulator_name = null;
     var it = selector.values.iterator();
-    while (it.next()) |entry| restored.change(null, entry.value_ptr.loc, &selector.last_scalar_names, entry.key_ptr.*);
+    while (it.next()) |entry| {
+        restored.change(null, entry.value_ptr.loc, &selector.last_scalar_names, entry.key_ptr.*);
+        if (locIsAccumulator(entry.value_ptr.loc)) selector.last_accumulator_name = entry.key_ptr.*;
+    }
     selector.physical_binding_facts = restored;
 }
 
@@ -1001,6 +1006,13 @@ fn putValueBinding(
     selector.values.putAssumeCapacity(name, binding);
     if (selector.value_snapshot == .pending) selector.value_snapshot.pending.inserted = name;
     selector.physical_binding_facts.change(before, binding.loc, &selector.last_scalar_names, canonical_name);
+    if (selector.physical_binding_facts.active) {
+        if (locIsAccumulator(binding.loc)) {
+            selector.last_accumulator_name = canonical_name;
+        } else if (before) |loc| {
+            if (locIsAccumulator(loc)) selector.last_accumulator_name = null;
+        }
+    }
     if (update_dependencies) selector.address_dependencies = next_dependencies;
 }
 
@@ -1024,7 +1036,11 @@ pub fn removeValueBinding(selector: *ComposedBlockSelector, name: []const u8) bo
         }
     }
     const removed = selector.values.remove(name);
-    if (removed) selector.physical_binding_facts.change(before, null, &selector.last_scalar_names, name);
+    if (removed) {
+        selector.physical_binding_facts.change(before, null, &selector.last_scalar_names, name);
+        if (selector.physical_binding_facts.active and locIsAccumulator(before.?))
+            selector.last_accumulator_name = null;
+    }
     if (has_dependencies) selector.address_dependencies = next_dependencies;
     return removed;
 }
@@ -2761,8 +2777,14 @@ pub fn spillAccumulatorAliasesExcept(selector: *ComposedBlockSelector, value: ir
 }
 
 pub fn liveAccumulatorNameExcept(selector: *const ComposedBlockSelector, ignored: []const u8) !?[]const u8 {
-    if (selector.address_dependencies.count() == 0 and selector.physical_binding_facts.accumulatorEmpty()) return null;
     const has_dependencies = selector.address_dependencies.count() != 0;
+    if (!has_dependencies) {
+        if (selector.physical_binding_facts.accumulatorEmpty()) return null;
+        if (soleAccumulatorName(selector)) |name| {
+            if (std.mem.eql(u8, name, ignored)) return null;
+            return if (try valueIsLiveAtOrAfterCurrent(selector, name)) name else null;
+        }
+    }
     var it = selector.values.iterator();
     while (it.next()) |entry| {
         if (std.mem.eql(u8, entry.key_ptr.*, ignored)) continue;
@@ -2776,9 +2798,25 @@ pub fn liveAccumulatorNameExcept(selector: *const ComposedBlockSelector, ignored
     return null;
 }
 
+fn soleAccumulatorName(selector: *const ComposedBlockSelector) ?[]const u8 {
+    const facts = &selector.physical_binding_facts;
+    if (!facts.active or facts.accumulator != 1) return null;
+    return selector.last_accumulator_name;
+}
+
+/// Returns true when the sole binding accounts for the entire expiry search.
+fn dropSoleAccumulatorIfExpired(selector: *ComposedBlockSelector, excluded: ?[]const u8) !bool {
+    if (selector.address_dependencies.count() != 0) return false;
+    const name = soleAccumulatorName(selector) orelse return false;
+    if (excluded) |ignored| if (std.mem.eql(u8, name, ignored)) return true;
+    if (!try valueMustSurviveClobber(selector, name)) _ = removeValueBinding(selector, name);
+    return true;
+}
+
 pub fn dropExpiredAccumulatorBindings(selector: *ComposedBlockSelector) !void {
     while (true) {
         if (selector.physical_binding_facts.accumulatorEmpty()) return;
+        if (try dropSoleAccumulatorIfExpired(selector, null)) return;
         var expired_name: ?[]const u8 = null;
         var it = selector.values.iterator();
         while (it.next()) |entry| {
@@ -2804,6 +2842,7 @@ pub fn dropExpiredAccumulatorBindings(selector: *ComposedBlockSelector) !void {
 fn dropExpiredAccumulatorBindingsExcept(selector: *ComposedBlockSelector, excluded_name: []const u8) !void {
     while (true) {
         if (selector.physical_binding_facts.accumulatorEmpty()) return;
+        if (try dropSoleAccumulatorIfExpired(selector, excluded_name)) return;
         var expired_name: ?[]const u8 = null;
         var it = selector.values.iterator();
         while (it.next()) |entry| {
@@ -2959,8 +2998,12 @@ pub fn liveAccumulatorName(selector: *const ComposedBlockSelector) !?[]const u8 
 }
 
 pub fn liveAccumulatorNameAfterCurrent(selector: *const ComposedBlockSelector) !?[]const u8 {
-    if (selector.address_dependencies.count() == 0 and selector.physical_binding_facts.accumulatorEmpty()) return null;
     const has_dependencies = selector.address_dependencies.count() != 0;
+    if (!has_dependencies) {
+        if (selector.physical_binding_facts.accumulatorEmpty()) return null;
+        if (soleAccumulatorName(selector)) |name|
+            return if (try valueIsLiveAfterCurrent(selector, name)) name else null;
+    }
     var it = selector.values.iterator();
     while (it.next()) |entry| {
         if (!has_dependencies and entry.value_ptr.loc != .eax and entry.value_ptr.loc != .rax) continue;
@@ -3013,6 +3056,10 @@ pub fn liveScalarNameInReg(selector: *const ComposedBlockSelector, reg: ArgReg) 
 
 pub fn scalarNameInRegExcept(selector: *const ComposedBlockSelector, reg: ArgReg, ignore_name: ?[]const u8) ?[]const u8 {
     if (selector.physical_binding_facts.scalarEmpty(reg)) return null;
+    if (soleScalarName(selector, reg)) |name| {
+        if (ignore_name) |ignored| if (std.mem.eql(u8, name, ignored)) return null;
+        return name;
+    }
     var it = selector.values.iterator();
     while (it.next()) |entry| {
         if (ignore_name) |ignored| {

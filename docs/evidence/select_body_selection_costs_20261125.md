@@ -140,3 +140,51 @@ The vector legalizer now creates replacement block arrays at the first instructi
 All 21 invocations on this function left the input unchanged. Within this pass, allocation calls fell from 125,912 to zero and requested bytes plus growth fell from 670,949,856 to zero in each replay. Pass time fell from 398 to 157 ms and from 388 to 158 ms. Process peak RSS fell by about 628 MiB in each order. The whole selection gains of 274 and 365 ms exceeded the 92 ms same-compiler spread. Every machine output, ELF and ordered selection decision matched. All 143 focused tests passed in Debug and ReleaseFast.
 
 The five admitted changes and the retired name index have separate evidence under `local-state/validations/` in the `select-body-{removal-snapshot,transaction-dependencies,occupied-registers,aggregate-pointer-views,integer-vector-candidates,word-pair-temporaries}-20261125` families. The dependency snapshot and the retired index each have two complete timing blocks. The other four admissions used their first block. The combined source and functional validation run belongs to `select-body-snapshot-lookup-stack-20261125/batch-01`.
+
+## Register searches and liveness propagation
+
+On the integer-vector compiler, a selection-only hardware sample recorded 42.28 billion user cycles over 11.039 seconds. The original register searches, machine-frame liveness joins and SSA name-set insertions each accounted for a measurable part of that interval. The ordinary compiler selected the same saved function in 9.393 and 9.301 seconds in its last paired comparison.
+
+Four accumulator searches visited 146,329,769 bindings in 6,537 calls where the value table had a single known accumulator binding and no address dependencies. These searches took 1.366 seconds in the observer. A separate scalar lookup during register clobbering visited 70,784,859 bindings in 4,917 calls and took 0.430 seconds. At control-flow boundaries, just 993 of 2,307 searches had a single eligible binding across the accumulator, scalar registers, register pairs and XMM registers. Those calls accounted for 29,463,194 visits and 0.215 seconds. The counts exclude actual spilling, PHI publication, binding removal and rollback. The fixtures also exercise ambiguous aliases, ignored names, populated dependency tables and restored state.
+
+Frame-home coloring solved ten batches over 12,143 machine blocks. In the first batch, 130,680 revisits to blocks with at least three successors read 13,835,264 successor rows. Only 347,478 of those rows had changed since that block's prior read. The proposed join starts with the previous incoming row and adds changed successors before reapplying the block's backward transfer. For each group that transfer either retains a bit or sets it to a fixed value, so the result is the same as rejoining every successor. A self-edge can change at the prior read's own worklist step. A 4,099-group reference solver checks the resulting interval endpoints across full and partial writes, cycles, duplicate edges and a short final batch. A deliberately broken join moved the start of one interval from 24 to 36 and failed the named test in the managed mutation check.
+
+The SSA solver made 19,322,494 raw-name hash queries while propagating 29,139 seed records through four solves. A candidate that carries a seed's hash alongside its spelling retains raw byte equality and the first stored key on duplicate insertion. Its four canonical incoming/outgoing set files total 56,458,886 bytes and match the reference digests, as do all four pressure summaries. The additional pending storage was 12,960 bytes in each small solve and 2,868,184 bytes in each large solve. These figures use the actual capacities after allocator growth.
+
+A separate transaction-construction trial wrote active dependency owners directly to the destination field. Its source passed 123 focused tests in each mode. In the generated code, the original 149,761-byte copies became 149,768- and 149,769-byte copies of enclosing values at the same hot constructors. The trial ended at assembly inspection.
+
+Using one known accumulator name in the four eligible searches saved 1.014 and 0.894 seconds in the two orders, compared with a 0.186-second spread. Both runs reduced block lowering by more than 0.84 seconds. Peak RSS fell by 408 and 424 KiB. The 21 focused tests passed in both Debug and ReleaseFast, including restored physical facts and name aliases.
+
+The scalar clobber lookup reused the selector's existing canonical scalar key. The first two gains were 0.510 and 0.210 seconds against a 0.268-second spread. In the confirmation block they were 0.229 and 0.380 seconds against a 0.223-second spread. The order-specific means across both blocks were 0.369 and 0.295 seconds, both above the larger spread. The 14 focused tests passed in both modes. All eight timed executions reproduced the same output bytes and ordered selection decisions. [Physical register lookups](../../src/codegen/x86_64/generic_cfg/composed_selector_state.zig)
+
+At control-flow boundaries, using the one eligible binding saved 0.251 and 0.123 seconds in the first block. The smaller result missed the 0.124-second spread by 0.8 ms. In the confirmation, the baseline-first saving was 21 ms and the candidate-first run slowed by 77 ms. The candidate passed 22 focused tests per mode and reproduced the correct outputs in all eight timed executions. The speedup failed to repeat, so the later frame and SSA experiments were rebuilt on the admitted scalar lookup.
+
+The frame-home change passed its reference solver and preserved all eight complete machine and ELF outputs across both timing blocks. In the confirmation, the baseline-first pair saved 0.322 seconds and the candidate-first pair slowed by 0.066 seconds. The pooled gains for the two orders were 0.226 and 0.071 seconds, both below the observed 0.235-second spread. The compiler keeps the original frame-home solver. The subsequent SSA comparison uses the admitted scalar lookup as its baseline. [Machine frame-home coloring](../../src/codegen/x86_64/generic_cfg/machine_stack_homes.zig)
+
+Carrying the string hash in each pending SSA entry saved 195 and 73 ms in the first timing block, against a 142 ms spread. In the confirmation the candidate took 16 and 108 ms longer than the scalar-lookup compiler. The pooled results were an 89 ms saving with the baseline first and an 18 ms slowdown with the candidate first. Peak RSS increased by 1,772 to 1,792 KiB over the four pairs. All eight runs reproduced the exact machine and ELF bytes, selector ownership, counters and ordered retry outcomes. The compiler retains its existing string-key representation. [SSA worklist](../../src/codegen/x86_64/generic_cfg/stage2_planning.zig)
+
+The independent ordinary comparisons are in the `select-body-{sole-accumulator,pure-scalar,singleton-boundary,frame-home-joins,liveness-hashes}-20261125` families under `local-state/validations/`. The two admitted register changes are the source of the `select-body-register-and-liveness-20261125/batch-01` core, ABI and integrated suites and the series' `post-wave-03` hardware profile. The final hash-only comparison used `liveness-hashes/candidate-03`, qualified by `focused-03` and `correctness-03` on the scalar-lookup baseline.
+
+
+## Whole-function comparisons
+
+| Change | Run order | Baseline selection | Candidate selection | Saving | Peak RSS change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Single accumulator binding | Baseline first | 9.651 s | 8.636 s | +1.014 s | -408 KiB |
+| Single accumulator binding | Candidate first | 9.465 s | 8.570 s | +0.894 s | -424 KiB |
+| Scalar clobber lookup, first block | Baseline first | 8.715 s | 8.205 s | +0.510 s | -168 KiB |
+| Scalar clobber lookup, first block | Candidate first | 8.447 s | 8.237 s | +0.210 s | -168 KiB |
+| Scalar clobber lookup, confirmation | Baseline first | 8.497 s | 8.268 s | +0.229 s | -164 KiB |
+| Scalar clobber lookup, confirmation | Candidate first | 8.720 s | 8.340 s | +0.380 s | -156 KiB |
+| Single boundary binding, first block | Baseline first | 8.432 s | 8.181 s | +0.251 s | -4 KiB |
+| Single boundary binding, first block | Candidate first | 8.308 s | 8.185 s | +0.123 s | -8 KiB |
+| Single boundary binding, confirmation | Baseline first | 8.228 s | 8.206 s | +0.021 s | +0 KiB |
+| Single boundary binding, confirmation | Candidate first | 8.203 s | 8.280 s | -0.077 s | +4 KiB |
+| Frame-home successor joins, first block | Baseline first | 8.361 s | 8.232 s | +0.129 s | +236 KiB |
+| Frame-home successor joins, first block | Candidate first | 8.308 s | 8.099 s | +0.209 s | +244 KiB |
+| Frame-home successor joins, confirmation | Baseline first | 8.315 s | 7.993 s | +0.322 s | +240 KiB |
+| Frame-home successor joins, confirmation | Candidate first | 8.162 s | 8.228 s | -0.066 s | +232 KiB |
+| Carried SSA hashes, first block | Baseline first | 8.409 s | 8.214 s | +0.195 s | +1784 KiB |
+| Carried SSA hashes, first block | Candidate first | 8.267 s | 8.194 s | +0.073 s | +1772 KiB |
+| Carried SSA hashes, confirmation | Baseline first | 8.250 s | 8.265 s | -0.016 s | +1792 KiB |
+| Carried SSA hashes, confirmation | Candidate first | 8.265 s | 8.372 s | -0.108 s | +1792 KiB |

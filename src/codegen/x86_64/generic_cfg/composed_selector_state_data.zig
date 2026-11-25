@@ -82,6 +82,7 @@ pub const ComposedBlockSelector = struct {
     physical_binding_facts: selector_types.PhysicalBindingFacts = .{},
     // Borrow canonical map keys. Removing any scalar clears that register's name.
     last_scalar_names: [6]?[]const u8 = @splat(null),
+    last_accumulator_name: ?[]const u8 = null,
     address_dependencies: AddressDependencyDomain = .{},
     // One namespace per function/rewrite selector instance; never reset while
     // transactions or their snapshots can observe an identity.

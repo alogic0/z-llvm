@@ -12,6 +12,178 @@ const selector_cfg = @import("composed_selector_cfg.zig");
 const selector_frame = @import("composed_selector_frame.zig");
 const selector_memory = @import("composed_selector_memory.zig");
 
+test "pure scalar register lookup preserves canonical key, aliases, ignored names and table storage" {
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |tracked| {
+        var machine = MachineFunction.init("pure-scalar-lookup", .{ .int = 64 });
+        defer machine.deinit(a);
+        var sel = ComposedBlockSelector.init(a, &machine);
+        defer sel.deinit();
+        if (tracked) selector_state.beginPhysicalBindingFacts(&sel);
+        const lookup = selector_state.scalarNameInRegExcept;
+        try std.testing.expect(lookup(&sel, .r8, null) == null);
+        var table: selector_types.ReadOnlyTablePtrLoc = .{
+            .storage = .{ .reg = .r8 },
+            .symbol = "@table",
+            .shape = @import("../constant_table.zig").Description.i16_128,
+        };
+        var original = "table".*;
+        var equal = original;
+        try selector_state.bindValueLoc(&sel, &original, .{ .arg32 = .r9 });
+        try selector_state.bindValueLoc(&sel, &equal, .{ .readonly_table_ptr = table });
+        equal[0] = 'X';
+        try std.testing.expect(lookup(&sel, .r8, "other").?.ptr == original[0..].ptr);
+        try std.testing.expect(lookup(&sel, .r8, "table") == null);
+        try std.testing.expect(lookup(&sel, .r9, null) == null);
+
+        try selector_state.bindValueLoc(&sel, "alias", .{ .scratch64 = .r8 });
+        try selector_state.bindValueLoc(&sel, "pair", .{ .arg128 = .{ .lo = .r9, .hi = .r8 } });
+        var it = sel.values.iterator();
+        const first = while (it.next()) |entry| {
+            if (entry.value_ptr.loc != .arg128) break entry.key_ptr.*;
+        } else unreachable;
+        const other = if (std.mem.eql(u8, first, "table")) "alias" else "table";
+        try std.testing.expectEqualStrings(first, lookup(&sel, .r8, null).?);
+        try std.testing.expectEqualStrings(other, lookup(&sel, .r8, first).?);
+        try std.testing.expect(lookup(&sel, .r9, null) == null);
+        try std.testing.expect(selector_state.removeValueBinding(&sel, "alias"));
+        try std.testing.expect(lookup(&sel, .r8, null).?.ptr == original[0..].ptr);
+        try std.testing.expect(selector_state.removeValueBinding(&sel, "pair"));
+        try std.testing.expect(lookup(&sel, .r8, null).?.ptr == original[0..].ptr);
+
+        // Pure register lookup never validates dependency liveness or requires a plan.
+        try selector_state.bindValueLoc(&sel, "address", .{ .stack_i32_ptr = .{
+            .disp = 1,
+            .index = .{ .reg = .r8, .name = "table" },
+        } });
+        try std.testing.expect(lookup(&sel, .r8, null).?.ptr == original[0..].ptr);
+        try std.testing.expect(lookup(&sel, .r8, "table") == null);
+        table.storage = .{ .spill = .slot0 };
+        try selector_state.bindValueLoc(&sel, &original, .{ .readonly_table_ptr = table });
+        try std.testing.expect(lookup(&sel, .r8, null) == null);
+    }
+}
+
+test "sole accumulator uses canonical bindings and exact liveness boundaries" {
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |tracked| {
+        var machine = MachineFunction.init("sole-accumulator", .{ .int = 64 });
+        defer machine.deinit(a);
+        var sel = ComposedBlockSelector.init(a, &machine);
+        defer sel.deinit();
+        if (tracked) selector_state.beginPhysicalBindingFacts(&sel);
+        var plan = SelectorAllocationPlan.init(a);
+        defer plan.deinit();
+        var canonical = "held".*;
+        var replacement = canonical;
+        try selector_state.bindValueLoc(&sel, &canonical, .eax);
+        try selector_state.bindValueLoc(&sel, &replacement, .rax);
+        replacement[0] = 'X';
+        const after = selector_state.liveAccumulatorNameAfterCurrent;
+        const except = selector_state.liveAccumulatorNameExcept;
+        try std.testing.expect(try after(&sel) == null);
+        sel.allocation_plan = &plan;
+        sel.current_position = 5;
+        try std.testing.expect((try after(&sel)).?.ptr == canonical[0..].ptr);
+        for ([_]usize{ 4, 5, 6 }) |end| {
+            try plan.interval_ends.put(&canonical, end);
+            try std.testing.expectEqual(end > 5, (try after(&sel)) != null);
+            try std.testing.expectEqual(end >= 5, (try except(&sel, "other")) != null);
+            try std.testing.expect(try except(&sel, "held") == null);
+        }
+        try plan.interval_ends.put(&canonical, 5);
+        sel.preserve_current_position_values = true;
+        try selector_state.dropExpiredAccumulatorBindings(&sel);
+        try std.testing.expect(sel.values.contains("held"));
+        sel.preserve_current_position_values = false;
+        try sel.phi_results.put("held", {});
+        try selector_state.dropExpiredAccumulatorBindings(&sel);
+        try std.testing.expect(sel.values.contains("held"));
+        try std.testing.expect(sel.phi_results.remove("held"));
+
+        // A last-use accumulator operand remains resident through reuse preparation.
+        var tx = try selector_state.AccumulatorDefinitionTransaction.begin(&sel);
+        defer tx.deinit();
+        try std.testing.expect(try tx.prepare(.preserve, .{ .reuse_source = "held" }) == null);
+        try std.testing.expect(sel.values.contains("held"));
+        try tx.rollback();
+        try selector_state.dropExpiredAccumulatorBindings(&sel);
+        try std.testing.expect(!sel.values.contains("held"));
+        try std.testing.expect(try after(&sel) == null);
+    }
+}
+
+test "sole accumulator preserves alias order and populated dependency errors" {
+    const a = std.testing.allocator;
+    var machine = MachineFunction.init("accumulator-aliases", .{ .int = 64 });
+    defer machine.deinit(a);
+    var sel = ComposedBlockSelector.init(a, &machine);
+    defer sel.deinit();
+    selector_state.beginPhysicalBindingFacts(&sel);
+    var plan = SelectorAllocationPlan.init(a);
+    defer plan.deinit();
+    sel.allocation_plan = &plan;
+    try selector_state.bindValueLoc(&sel, "a", .eax);
+    try selector_state.bindValueLoc(&sel, "b", .rax);
+    var it = sel.values.iterator();
+    const first = it.next().?.key_ptr.*;
+    const second = it.next().?.key_ptr.*;
+    try std.testing.expectEqualStrings(first, (try selector_state.liveAccumulatorNameAfterCurrent(&sel)).?);
+    try std.testing.expectEqualStrings(second, (try selector_state.liveAccumulatorNameExcept(&sel, first)).?);
+    try std.testing.expect(selector_state.removeValueBinding(&sel, second));
+    try std.testing.expect(sel.last_accumulator_name == null);
+    try std.testing.expectEqualStrings(first, (try selector_state.liveAccumulatorNameAfterCurrent(&sel)).?);
+
+    try selector_state.bindValueLoc(&sel, first, .rax);
+    try selector_state.bindValueLoc(&sel, "index", .{ .scratch64 = .r8 });
+    try selector_state.bindValueLoc(&sel, "owner", .{ .stack_i32_ptr = .{
+        .disp = 0,
+        .index = .{ .reg = .r8, .name = "index" },
+    } });
+    sel.allocation_plan = null;
+    try std.testing.expectError(error.AddressDependencyMissingPlan, selector_state.liveAccumulatorNameAfterCurrent(&sel));
+    try std.testing.expectError(error.AddressDependencyMissingPlan, selector_state.liveAccumulatorNameExcept(&sel, first));
+    try std.testing.expectError(error.AddressDependencyMissingPlan, selector_state.dropExpiredAccumulatorBindings(&sel));
+    try std.testing.expect(sel.values.contains(first));
+}
+
+test "sole accumulator survives failed publication and both rollback owners" {
+    inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Transaction| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+        const a = failing.allocator();
+        var machine = MachineFunction.init("accumulator-restore", .{ .int = 64 });
+        defer machine.deinit(a);
+        var sel = ComposedBlockSelector.init(a, &machine);
+        defer sel.deinit();
+        sel.value_snapshot = .ready;
+        selector_state.beginPhysicalBindingFacts(&sel);
+        var plan = SelectorAllocationPlan.init(a);
+        defer plan.deinit();
+        sel.allocation_plan = &plan;
+        var canonical = "kept".*;
+        try selector_state.bindValueLoc(&sel, &canonical, .rax);
+        var names: [32][8]u8 = undefined;
+        var i: usize = 0;
+        while (sel.values.unmanaged.available != 0) : (i += 1) {
+            const key = try std.fmt.bufPrint(&names[i], "{d}", .{i});
+            try selector_state.bindValueLoc(&sel, key, .{ .spill64 = .slot0 });
+        }
+        var tx = try Transaction.begin(&sel);
+        defer tx.deinit();
+        failing.fail_index = failing.alloc_index;
+        try std.testing.expectError(error.OutOfMemory, selector_state.bindValueLoc(&sel, "kept", .{ .scratch64 = .r8 }));
+        failing.fail_index = std.math.maxInt(usize);
+        try std.testing.expect(sel.last_accumulator_name.?.ptr == canonical[0..].ptr);
+        try selector_state.bindValueLoc(&sel, "kept", .{ .spill64 = .slot0 });
+        try std.testing.expect(sel.last_accumulator_name == null);
+        try selector_state.bindValueLoc(&sel, "transient", .eax);
+        try tx.rollback();
+        try std.testing.expect(!sel.values.contains("transient"));
+        try std.testing.expect(sel.last_accumulator_name.?.ptr == canonical[0..].ptr);
+        try std.testing.expect((try selector_state.liveAccumulatorNameAfterCurrent(&sel)).?.ptr == canonical[0..].ptr);
+    }
+}
+
 test "generic cfg selector snapshot workspace preserves nested snapshots and reuses released storage" {
     var machine = MachineFunction.init("snapshot-workspace", .{ .int = 64 });
     defer machine.deinit(std.testing.allocator);
