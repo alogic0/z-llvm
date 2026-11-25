@@ -590,3 +590,65 @@ test "generic cfg selector dependency validation precedes snapshot materializati
     try tx.rollback();
     try std.testing.expect(selector.address_dependencies.eql(&domain));
 }
+
+test "dependency snapshot owns active records and restores longer and shorter domains" {
+    var original: AddressDependencyDomain = .{};
+    const empty = original.snapshot();
+    const dependencies = [_]AddressDependencyDomain.DependencySpec{
+        .{ .name = "base", .identity_type = .pointer, .role = .base },
+        .{ .name = "offset", .identity_type = .integer, .role = .index },
+        .{ .name = "extra", .identity_type = .integer, .role = .addend },
+    };
+    var bytes: [24]u8 = undefined;
+    for (0..AddressDependencyDomain.max_owners) |index| {
+        const name = try std.fmt.bufPrint(&bytes, "owner-{d}", .{index});
+        try original.replaceAddress(name, &dependencies);
+    }
+    const full = original.snapshot();
+    try std.testing.expect(full.eql(&original));
+    const saved = full.ownerAt(0).?;
+    const live = original.ownerAt(0).?;
+    try std.testing.expect(saved.name.ptr != live.name.ptr);
+    for (saved.dependencySlice(), live.dependencySlice()) |lhs, rhs| {
+        try std.testing.expect(lhs.name.ptr != rhs.name.ptr);
+    }
+    original.removeOwner(live.name);
+    try std.testing.expectEqualStrings("owner-0", saved.name);
+    try std.testing.expectEqualStrings("owner-1", original.ownerAt(0).?.name);
+    const partial = original.snapshot();
+    full.copyTo(&original);
+    try std.testing.expect(full.eql(&original));
+    partial.copyTo(&original);
+    try std.testing.expect(partial.eql(&original));
+    try std.testing.expect(original.ownerAt(AddressDependencyDomain.max_owners - 1) == null);
+    empty.copyTo(&original);
+    try std.testing.expect(original.ownerAt(0) == null);
+    try original.validate();
+}
+
+test "dependency snapshots nest across value and accumulator transactions" {
+    const ValueTransaction = @import("composed_selector_value_use_transaction.zig").ValueUseTransaction;
+    const AccumulatorTransaction = selector_state.AccumulatorDefinitionTransaction;
+    const dep = [_]AddressDependencyDomain.DependencySpec{.{ .name = "index", .identity_type = .integer, .role = .index }};
+    inline for (.{ .{ ValueTransaction, AccumulatorTransaction }, .{ AccumulatorTransaction, ValueTransaction } }) |owners| {
+        var machine = MachineFunction.init("rollback-dependencies", .{ .int = 32 });
+        defer machine.deinit(std.testing.allocator);
+        var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+        defer selector.deinit();
+        try selector.address_dependencies.replaceAddress("saved", &dep);
+        var outer = try owners[0].begin(&selector);
+        defer outer.deinit();
+        selector.address_dependencies.removeOwner("saved");
+        try selector.address_dependencies.replaceAddress("middle", &dep);
+        var inner = try owners[1].begin(&selector);
+        defer inner.deinit();
+        selector.address_dependencies.removeOwner("middle");
+        try inner.rollback();
+        try std.testing.expectEqualStrings("middle", selector.address_dependencies.ownerAt(0).?.name);
+        try selector.address_dependencies.replaceAddress("another", &dep);
+        try outer.rollback();
+        try std.testing.expectEqual(@as(usize, 1), selector.address_dependencies.count());
+        try std.testing.expectEqualStrings("saved", selector.address_dependencies.ownerAt(0).?.name);
+        try selector.address_dependencies.validate();
+    }
+}

@@ -1,10 +1,11 @@
 # Next steps
 
-**Select.body selection costs.** Six further x86_64 selector, legalizer and
-verifier changes passed paired whole-function comparisons. The latest candidate
-selected the saved function in 12.690 and 12.523 seconds. Emitted instructions,
-ELF bytes and all eight retry outcomes matched. The read-only offset index
-used about 25 MiB more peak memory. [Per-change timings and memory](evidence/select_body_selection_costs_20261125.md)
+**Select.body selection costs.** Five further x86_64 changes passed paired
+whole-function comparisons. The latest compiler selected the saved function
+in 9.393 and 9.301 seconds and produced identical machine code, ELF and all
+eight selection outcomes. Deferring integer-vector output arrays reduced peak
+memory by about 628 MiB in each run order. The generated-name index fell below
+the whole-function acceptance threshold. [Per-change evidence](evidence/select_body_selection_costs_20261125.md)
 
 **Select.body register conflicts.** The x86_64 selector now uses its existing
 scalar and pair counts to skip searches of provably empty registers. On the

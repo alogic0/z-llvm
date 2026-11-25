@@ -93,6 +93,20 @@ pub const AddressDependencyDomain = struct {
         dependency_count: u8 = 0,
     };
 
+    /// Capture the live owner records into independent transaction storage.
+    pub fn snapshot(domain: *const AddressDependencyDomain) AddressDependencyDomain {
+        var result: AddressDependencyDomain = undefined;
+        domain.copyTo(&result);
+        return result;
+    }
+
+    /// Source and destination must be distinct. Each active record owns its names.
+    pub fn copyTo(domain: *const AddressDependencyDomain, destination: *AddressDependencyDomain) void {
+        const count_owners = domain.owner_count;
+        @memcpy(destination.owners[0..count_owners], domain.owners[0..count_owners]);
+        destination.owner_count = count_owners;
+    }
+
     pub fn replaceAddress(
         domain: *AddressDependencyDomain,
         owner_name: []const u8,

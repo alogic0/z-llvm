@@ -398,7 +398,8 @@ fn expand(allocator: std.mem.Allocator, function: ir.Function, context: ?*const 
             ((shape(inst.kind.cast.from_ty) != null and inst.kind.cast.to_ty.eql(xmm_carrier)) or
                 (inst.kind.cast.from_ty.eql(xmm_carrier) and shape(inst.kind.cast.to_ty) != null))) return null;
     };
-    var result = function;
+    var candidate = @import("rewrite_candidate.zig").Candidate.init(allocator, function);
+    const result = &candidate.result;
     if (result.ret_ty == .vector) {
         if (!fragmentAttrs(result.ret_ty, result.ret_attrs)) return error.UnsupportedIntegerVector;
         result.ret_ty = abiType(result.ret_ty).?;
@@ -440,7 +441,6 @@ fn expand(allocator: std.mem.Allocator, function: ir.Function, context: ?*const 
             result.params.items[i].attrs = null;
         }
     }
-    result.blocks = .empty;
     var vectors = std.StringHashMap(Lanes).init(allocator);
     defer vectors.deinit();
 
@@ -455,18 +455,17 @@ fn expand(allocator: std.mem.Allocator, function: ir.Function, context: ?*const 
         for (lanes.values[0..s.len]) |*lane| lane.* = .{ .named = try forms.temporary(allocator, function, &serial) };
         try vectors.put(inst.result orelse return error.UnsupportedIntegerVector, lanes);
     };
-    var changed = false;
     for (function.blocks.items, 0..) |original, block_index| {
         var block = original;
         block.instructions = .empty;
         const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial, .vectors = &vectors };
         if (block_index == 0) for (function.params.items) |param| if (shape(param.ty) != null) {
+            try candidate.begin(&block, block_index, 0);
             try vectors.put(param.name, if (fragments.get(param.name)) |pieces| try b.fromFragments(pieces, param.ty) else try b.fromAbi(.{ .named = param.name }, param.ty));
-            changed = true;
         };
-        for (original.instructions.items) |inst| {
+        for (original.instructions.items, 0..) |inst, instruction_index| {
             if (inst.removed) {
-                try block.instructions.append(allocator, inst);
+                try candidate.keep(&block, inst);
                 continue;
             }
             var value: ?Lanes = null;
@@ -490,6 +489,7 @@ fn expand(allocator: std.mem.Allocator, function: ir.Function, context: ?*const 
                     handled = false;
                 },
                 .phi => |phi| if (shape(phi.ty)) |s| {
+                    try candidate.begin(&block, block_index, instruction_index);
                     const destinations = vectors.get(inst.result orelse return error.UnsupportedIntegerVector).?;
                     for (destinations.values[0..s.len], 0..) |destination, i| {
                         var copy = inst;
@@ -500,7 +500,6 @@ fn expand(allocator: std.mem.Allocator, function: ir.Function, context: ?*const 
                             incoming.value = try defined((try b.lanes(incoming.value, phi.ty)).values[i], s.scalar());
                         try block.instructions.append(allocator, copy);
                     }
-                    changed = true;
                     continue;
                 } else {
                     handled = false;
@@ -864,24 +863,29 @@ fn expand(allocator: std.mem.Allocator, function: ir.Function, context: ?*const 
                 else => handled = false,
             }
             if (handled) {
-                changed = true;
+                if (!candidate.started) {
+                    // The builder may already have emitted the first replacement.
+                    // Copy prior blocks and put this block's source prefix before it.
+                    try candidate.begin(&block, block_index, 0);
+                    try block.instructions.insertSlice(allocator, 0, original.instructions.items[0..instruction_index]);
+                }
                 if (value) |lanes| try b.defineVector(inst, lanes);
             } else {
                 // A partially expanded vector graph must never reach selection.
                 var touches = false;
                 _ = ir.operands.instruction(&inst, VectorUse{ .found = &touches }) catch unreachable;
                 if (touches or (if (inst.resultType()) |ty| shape(ty) != null else false)) return error.UnsupportedIntegerVector;
-                try block.instructions.append(allocator, inst);
+                try candidate.keep(&block, inst);
             }
         }
         if (block.terminator) |*term| if (term.* == .ret and shape(term.ret.ty) != null) {
+            try candidate.begin(&block, block_index, original.instructions.items.len);
             term.ret.value = try b.toAbi(try b.lanes(term.ret.value orelse return error.UnsupportedIntegerVector, term.ret.ty));
             term.ret.ty = abiType(term.ret.ty) orelse return error.UnsupportedIntegerVector;
-            changed = true;
         };
-        try result.blocks.append(allocator, block);
+        try candidate.finishBlock(block);
     }
-    return if (changed) result else null;
+    return candidate.finish();
 }
 
 fn hasVectorCall(call: ir.CallInst) bool {

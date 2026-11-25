@@ -920,3 +920,66 @@ test "integer vector products keep call envelopes and unsupported scalar widths 
         try std.testing.expect((try forms.legalize(arena.allocator(), f.*, null)) == null);
     }
 }
+
+test "integer vector candidate skips output allocation for scalar blocks" {
+    const text =
+        \\define i64 @scalar(i64 %a) {
+        \\entry:
+        \\  %first = add i64 %a, 3
+        \\  br label %exit
+        \\exit:
+        \\  %last = sub i64 %first, 1
+        \\  ret i64 %last
+        \\}
+    ;
+    var module = try ir.Module.parse(std.testing.allocator, text);
+    defer module.deinit();
+    try module.verify();
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    try std.testing.expect((try forms.legalize(failing.allocator(), module.functions.items[0], null)) == null);
+    try std.testing.expect(!failing.has_induced_failure);
+}
+
+test "integer vector candidate owns earlier and later blocks and preserves a removed prefix" {
+    const text =
+        \\define i64 @late(ptr %input, i64 %a) {
+        \\entry:
+        \\  %first = add i64 %a, 3
+        \\  br label %body
+        \\body:
+        \\  %gone = sub i64 %a, 2
+        \\  %keep = add i64 %first, 7
+        \\  %v = load <2 x i32>, ptr %input, align 1
+        \\  br label %exit
+        \\exit:
+        \\  %last = sub i64 %keep, 1
+        \\  ret i64 %last
+        \\}
+    ;
+    const allocator = std.testing.allocator;
+    var module = try ir.Module.parse(allocator, text);
+    defer module.deinit();
+    try module.verify();
+    const source = module.functions.items[0];
+    source.blocks.items[1].instructions.items[0].removed = true;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const result = (try forms.legalize(arena.allocator(), source, null)).?;
+    try std.testing.expectEqual(source.blocks.items.len, result.blocks.items.len);
+    for (source.blocks.items, result.blocks.items) |original, copy| {
+        try std.testing.expectEqualStrings(original.name, copy.name);
+        try std.testing.expect(original.instructions.items.ptr != copy.instructions.items.ptr);
+    }
+    const middle = result.blocks.items[1].instructions.items;
+    try std.testing.expect(middle.len > 2);
+    try std.testing.expect(middle[0].removed);
+    try std.testing.expectEqualStrings("gone", middle[0].result.?);
+    try std.testing.expectEqualStrings("keep", middle[1].result.?);
+    try std.testing.expectEqualStrings("v", source.blocks.items[1].instructions.items[2].result.?);
+    try std.testing.expectEqualStrings("first", result.blocks.items[0].instructions.items[0].result.?);
+    try std.testing.expectEqualStrings("last", result.blocks.items[2].instructions.items[0].result.?);
+    var private = module;
+    private.functions = try module.functions.clone(arena.allocator());
+    private.functions.items[0] = result;
+    try private.verify();
+}

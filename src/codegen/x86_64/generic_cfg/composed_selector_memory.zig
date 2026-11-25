@@ -1230,8 +1230,12 @@ pub fn lowerAggregateFieldGep(selector: *ComposedBlockSelector, result_name: []c
     return null;
 }
 
-fn aggregatePointerView(selector: *const ComposedBlockSelector, value: ir.Value) ?aggregate_object.PointerView {
+fn aggregatePointerView(selector: *ComposedBlockSelector, value: ir.Value) ?aggregate_object.PointerView {
     const function = selector.function orelse return null;
+    if (value != .named) return null;
+    if (selector.aggregate_pointer_roots) |*roots| {
+        if (!roots.mayHaveRoot(function, selector.module_context)) return null;
+    }
     return aggregate_object.pointerView(function.*, selector.module_context, value);
 }
 
@@ -1485,4 +1489,83 @@ pub fn materializeStackIndex(selector: *ComposedBlockSelector, stack_ptr: StackP
         try selector_state.emitValueIntoScratch(selector, .{ .named = addend_name }, .r8, 64);
         try selector.machine.instructions.append(selector.allocator, .add_r8_rcx);
     }
+}
+
+test "aggregate pointer roots are lazy and bound to an immutable function and module context" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var module = try ir.Module.parse(arena.allocator(),
+        \\%pair = type { float, float }
+        \\define void @without(ptr %p) {
+        \\entry:
+        \\  %gap = getelementptr i8, ptr %p, i64 4
+        \\  ret void
+        \\}
+        \\define void @with(i1 %cond) {
+        \\entry:
+        \\  %early = getelementptr i8, ptr %root, i64 4
+        \\  %shadow = alloca i64
+        \\  %root = alloca %pair
+        \\  %later = alloca %pair
+        \\  br i1 %cond, label %left, label %right
+        \\left:
+        \\  br label %merge
+        \\right:
+        \\  br label %merge
+        \\merge:
+        \\  %same = phi ptr [ %early, %left ], [ %early, %right ]
+        \\  %different = phi ptr [ %early, %left ], [ %root, %right ]
+        \\  ret void
+        \\}
+    );
+    defer module.deinit();
+    const without = &module.functions.items[0];
+    const with = &module.functions.items[1];
+    const instructions = with.blocks.items[0].instructions.items;
+    // The walker accepts a removed forward root and chooses the earlier non-pair
+    // when a different alloca carries the same raw result name.
+    instructions[2].removed = true;
+    instructions[3].result = "shadow";
+    const context: x86_64_types.ReadOnlyModuleContext = .{ .globals = &.{}, .named_types = module.named_types.items, .target_datalayout = null };
+    const no_types: x86_64_types.ReadOnlyModuleContext = .{ .globals = &.{}, .named_types = &.{}, .target_datalayout = null };
+    var machine = MachineFunction.init("roots", .void);
+    defer machine.deinit(a);
+    var sel = ComposedBlockSelector.init(a, &machine);
+    defer sel.deinit();
+    sel.function = without;
+    sel.module_context = &context;
+    sel.aggregate_pointer_roots = .{ .function = without, .context = &context };
+    try std.testing.expect(aggregatePointerView(&sel, .null_value) == null);
+    try std.testing.expect(sel.aggregate_pointer_roots.?.present == null);
+    try std.testing.expect(aggregatePointerView(&sel, .{ .named = "gap" }) == null);
+    try std.testing.expectEqual(@as(?bool, false), sel.aggregate_pointer_roots.?.present);
+    sel.function = with;
+    try std.testing.expectEqual(@as(u8, 4), aggregatePointerView(&sel, .{ .named = "early" }).?.offset);
+    sel.module_context = &no_types;
+    sel.aggregate_pointer_roots = .{ .function = with, .context = &no_types };
+    try std.testing.expect(aggregatePointerView(&sel, .{ .named = "root" }) == null);
+    try std.testing.expectEqual(@as(?bool, false), sel.aggregate_pointer_roots.?.present);
+    sel.module_context = &context;
+    try std.testing.expectEqual(@as(u8, 0), aggregatePointerView(&sel, .{ .named = "root" }).?.offset);
+    sel.aggregate_pointer_roots = .{ .function = with, .context = &context };
+    try std.testing.expectEqual(@as(u8, 4), aggregatePointerView(&sel, .{ .named = "same" }).?.offset);
+    try std.testing.expectEqual(@as(?bool, true), sel.aggregate_pointer_roots.?.present);
+    try std.testing.expect(aggregatePointerView(&sel, .{ .named = "different" }) == null);
+    try std.testing.expect(aggregatePointerView(&sel, .{ .named = "shadow" }) == null);
+    try std.testing.expect(aggregatePointerView(&sel, .{ .named = "\"root\"" }) == null);
+
+    // Manual selectors may change IR in place between calls.
+    var manual = ComposedBlockSelector.init(a, &machine);
+    defer manual.deinit();
+    manual.function = with;
+    manual.module_context = &context;
+    instructions[2].kind.alloca.allocated_ty_addrspace = "addrspace(1)";
+    instructions[3].result = null;
+    var absent: aggregate_object.PointerRoots = .{ .function = with, .context = &context };
+    try std.testing.expect(!absent.mayHaveRoot(with, &context));
+    try std.testing.expect(aggregatePointerView(&manual, .{ .named = "root" }) == null);
+    instructions[2].kind.alloca.allocated_ty_addrspace = null;
+    try std.testing.expectEqual(@as(u8, 0), aggregatePointerView(&manual, .{ .named = "root" }).?.offset);
+    try std.testing.expect(manual.aggregate_pointer_roots == null);
 }

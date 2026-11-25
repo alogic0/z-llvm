@@ -142,6 +142,7 @@ pub fn tryLowerComposedCfgObserved(
     composed.rejection_observer = observer;
     composed.module_context = module_context;
     composed.function = &function;
+    composed.aggregate_pointer_roots = .{ .function = &function, .context = module_context };
     composed.allocation_plan = &allocation_plan;
     composed.address_dependencies = dependency_domain.*;
     composed.next_spill_slot = allocation_plan.spill_slots;
@@ -683,6 +684,7 @@ pub fn tryLowerComposedBlockObserved(
     composed.rejection_observer = observer;
     composed.module_context = module_context;
     composed.function = &function;
+    composed.aggregate_pointer_roots = .{ .function = &function, .context = module_context };
     composed.allocation_plan = &allocation_plan;
     composed.address_dependencies = dependency_domain.*;
     composed.enable_expired_plan_register_reuse = canUseExpiredPlanRegisterReuse(function);

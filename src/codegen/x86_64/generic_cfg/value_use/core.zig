@@ -185,9 +185,7 @@ const CoreSnapshot = struct {
             .stack_frame_bytes = selector.stack_frame_bytes,
             .expired_binding_this_position = selector.expired_binding_this_position,
             .accumulator_domain = selector.accumulator_domain,
-            // Exactly one whole-domain copy per transaction, independent
-            // of request count.
-            .address_dependencies = selector.address_dependencies,
+            .address_dependencies = selector.address_dependencies.snapshot(),
             .eflags_snapshot = selector.eflags.snapshot(),
             .eflags_semantics_len = selector.eflags_semantics.items.len,
             .preserve_current_position_values = selector.preserve_current_position_values,
@@ -218,7 +216,7 @@ const CoreSnapshot = struct {
         selector.expired_binding_this_position = snapshot.expired_binding_this_position;
         selector.accumulator_domain = snapshot.accumulator_domain;
         selector_state.restorePhysicalBindingFacts(selector);
-        selector.address_dependencies = snapshot.address_dependencies;
+        snapshot.address_dependencies.copyTo(&selector.address_dependencies);
         selector.eflags.restore(snapshot.eflags_snapshot);
         selector.eflags_semantics.items.len = snapshot.eflags_semantics_len;
         selector.preserve_current_position_values = snapshot.preserve_current_position_values;

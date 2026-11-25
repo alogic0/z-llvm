@@ -35,6 +35,7 @@ pub const ComposedBlockSelector = struct {
     machine: *MachineFunction,
     module_context: ?*const x86_64_types.ReadOnlyModuleContext = null,
     function: ?*const ir.Function = null,
+    aggregate_pointer_roots: ?@import("aggregate_object.zig").PointerRoots = null,
     allocation_plan: ?*const SelectorAllocationPlan = null,
     values: std.StringHashMap(ValueBinding),
     abi_pointer_params: NameSet,
@@ -74,9 +75,13 @@ pub const ComposedBlockSelector = struct {
         pending: struct {
             entries: []selector_types.ValueSnapshotEntry,
             inserted: ?[]const u8 = null,
+            // The last reserved entry holds the original binding from this key slot.
+            removed_key_slot: ?usize = null,
         },
     } = .untracked,
     physical_binding_facts: selector_types.PhysicalBindingFacts = .{},
+    // Borrow canonical map keys. Removing any scalar clears that register's name.
+    last_scalar_names: [6]?[]const u8 = @splat(null),
     address_dependencies: AddressDependencyDomain = .{},
     // One namespace per function/rewrite selector instance; never reset while
     // transactions or their snapshots can observe an identity.

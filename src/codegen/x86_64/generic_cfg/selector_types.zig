@@ -177,10 +177,14 @@ pub const PhysicalBindingFacts = struct {
     pub fn xmmEmpty(facts: PhysicalBindingFacts, reg: XmmReg) bool {
         return facts.active and facts.xmm[@backingInt(reg)] == 0;
     }
-    pub fn change(facts: *PhysicalBindingFacts, before: ?ValueLoc, after: ?ValueLoc) void {
+    pub fn change(facts: *PhysicalBindingFacts, before: ?ValueLoc, after: ?ValueLoc, names: *[6]?[]const u8, canonical_name: []const u8) void {
         if (!facts.active) return;
-        if (before) |loc| facts.account(loc, false);
-        if (after) |loc| facts.account(loc, true);
+        if (before) |loc| {
+            if (facts.account(loc, false)) |reg| names[@backingInt(reg)] = null;
+        }
+        if (after) |loc| {
+            if (facts.account(loc, true)) |reg| names[@backingInt(reg)] = canonical_name;
+        }
     }
     fn adjust(count: *usize, add: bool) void {
         if (add) count.* += 1 else {
@@ -188,21 +192,29 @@ pub const PhysicalBindingFacts = struct {
             count.* -= 1;
         }
     }
-    fn account(facts: *PhysicalBindingFacts, loc: ValueLoc, add: bool) void {
+    // Report the scalar register whose count changed, using the same location classifier.
+    fn account(facts: *PhysicalBindingFacts, loc: ValueLoc, add: bool) ?ArgReg {
         switch (loc) {
             .eax, .rax => adjust(&facts.accumulator, add),
-            .arg32, .arg64, .scratch32, .scratch64 => |reg| adjust(&facts.scalar[@backingInt(reg)], add),
+            .arg32, .arg64, .scratch32, .scratch64 => |reg| {
+                adjust(&facts.scalar[@backingInt(reg)], add);
+                return reg;
+            },
             .arg128, .scratch128 => |pair| {
                 adjust(&facts.pair[@backingInt(pair.lo)], add);
                 adjust(&facts.pair[@backingInt(pair.hi)], add);
             },
             .xmm => |fp| adjust(&facts.xmm[@backingInt(fp.reg)], add),
             .readonly_table_ptr => |ptr| switch (ptr.storage) {
-                .reg => |reg| adjust(&facts.scalar[@backingInt(reg)], add),
+                .reg => |reg| {
+                    adjust(&facts.scalar[@backingInt(reg)], add);
+                    return reg;
+                },
                 .spill => {},
             },
             .stack_scalar, .stack128, .stack128_value, .stack_i32_array, .stack_i32_ptr, .stack_f32_pair_ptr, .spill64, .spill128, .spill_fp, .spill_vector, .aggregate_sse => {},
         }
+        return null;
     }
 };
 

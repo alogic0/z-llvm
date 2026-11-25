@@ -83,3 +83,60 @@ A source-address profile identified four fixed 149,761-byte copies in the bindin
 Selection fell 3.59% across both pairs. The smaller saving, 0.402 s, exceeded the 0.166 s maximum within-role spread. Peak RSS rose 272–280 KiB. All four outputs and retry sequences matched. The 58 focused tests passed in Debug and ReleaseFast, including populated owners, indexed and unindexed pointers, rollback, borrowed owner names and failures during a map reserve. Results are in `select-body-dependency-copies-20261125/batch-01/timing-01/`.
 
 The raw role times, counters, ordered refusals, allocation summaries and byte comparisons are under `local-state/validations/`. The six per-change families are `select-body-selector-scans-20261125`, `select-body-caller-alias-20261125`, `select-body-accumulator-snapshot-20261125`, `select-body-verifier-labels-20261125`, `select-body-readonly-offsets-20261125` and `select-body-dependency-copies-20261125`. Each accepted comparison is in the family's `batch-01/timing-01/`. The combined source and functional checks are in `select-body-followup-stack-20261125/batch-01/`.
+
+## Snapshot and lookup costs on the saved function
+
+A hardware profile of the compiler at `8bbbe060`'s runtime source attributed 9.71% of selection cycles to value-snapshot materialization from binding removal. Copying the fixed-size address-dependency table at transaction entry accounted for another 3.03%. Those two costs have different causes. The value snapshot preserves ordered bindings for rollback. The address-dependency snapshot owns an inline table with 192 owner slots and records how many are active. [Selector state](../../src/codegen/x86_64/generic_cfg/composed_selector_state.zig)
+
+The observer followed 54,590 transactions. In 6,380 committed transactions a single original binding was removed before any insertion, followed by either zero or one new binding. Copying the original bindings in these cases moved 20,504,844,416 bytes in 1.567 seconds. The original map can leave a tombstone or reuse that slot for another binding. A rollback still needs the removed key, original value, and original position relative to the surviving keys. Focused tests exercise same-slot reuse, equal keys with different backing storage, nested transactions, growth and failure. Across 48,269 value-use and 6,321 accumulator captures, every address-dependency table was empty. All three restores were empty too. Populated tables require copies of the active owners and their inline names into independently owned storage.
+
+Two register helpers visited 220,101,463 bindings in occupied-register searches. On every one of those 7,900 calls, the queried register had a single scalar binding, no register-pair binding and an empty address-dependency table. The original conflict scans took 0.561 seconds and the scalar-name searches took 0.480 seconds. Correctness for a direct lookup depends on the identity of the key actually stored in the value map. Replacing a binding with an equal spelling can retain the previous key's backing storage. The multiple-alias, ignored-name and populated-dependency cases still have ordering and error behavior to preserve.
+
+All 19,512 aggregate pointer queries returned no view. The recursive searches visited 95,682,668 instructions in 0.804 seconds. Every successful view needs a qualifying pair-of-f32 allocation in that immutable function and module context. Each retry input had 5,938 named default-address-space allocations and none qualified. Checking the necessary root condition on the four inputs that actually received a query took 4.7 milliseconds. Positive, removed and forward roots remain relevant to other functions.
+
+Word-pair legalization requested 380 generated names in its single rewriting invocation. The original collision checks examined 19,517,180 instruction slots and 3,178,700 block names. The resulting serials ran from 0 through 379. Separately, all 21 integer-vector legalization invocations left this input unchanged but requested 213,339,856 bytes and 457,610,000 bytes of allocation growth per complete replay. The candidate defers constructing replacement block arrays until the first rewrite. A late rewrite must still retain preceding instructions and give the resulting function independent arrays.
+
+## Removal rollback, active dependency records and scalar register lookup
+
+On an original binding removal, the selector saves the key and binding in the already reserved snapshot storage. It records the key's original slot position before deletion. If a rollback needs the ordered snapshot, the selector uses that position to place the removed entry among the survivors. A clean commit can discard the saved record. Both transaction kinds keep the eager path for mutations outside the tracked cases. A separate change copies the active address-dependency records into independent inline storage at capture and restore. The destination retains the original fixed capacity.
+
+For scalar registers the selector records a borrowed canonical map key with its occupancy counts. It can answer a conflict query directly when the register has exactly one known scalar binding and no pair binding. A liveness query also checks the dependency state and any ignored spelling. The general search covers ambiguous occupancy and preserves the error order when dependencies are populated. [Selector bindings and rollback](../../src/codegen/x86_64/generic_cfg/composed_selector_state.zig) · [Transaction capture](../../src/codegen/x86_64/generic_cfg/value_use/core.zig)
+
+| Change | Run order | Baseline selection | Candidate selection | Saving | Peak RSS change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Removal journal | Baseline first | 12.575 s | 11.174 s | +1.401 s | +4 KiB |
+| Removal journal | Candidate first | 12.609 s | 11.174 s | +1.435 s | -4 KiB |
+| Domain snapshot, first block | Baseline first | 11.224 s | 11.167 s | +0.058 s | -60 KiB |
+| Domain snapshot, first block | Candidate first | 11.196 s | 10.975 s | +0.221 s | -56 KiB |
+| Domain snapshot, confirmation | Baseline first | 11.535 s | 11.064 s | +0.471 s | -64 KiB |
+| Domain snapshot, confirmation | Candidate first | 11.388 s | 11.184 s | +0.204 s | -64 KiB |
+| Sole scalar binding | Baseline first | 11.326 s | 10.095 s | +1.231 s | +68 KiB |
+| Sole scalar binding | Candidate first | 10.972 s | 10.096 s | +0.875 s | +72 KiB |
+
+The removal change reduced whole selection by 11.26% across the two run orders. Its smaller saving was 1.401 s, against 0.033 s of same-compiler variation. For the dependency snapshot, the first result triggered the predeclared second block. Across all eight runs the means by order were 264 ms and 213 ms, both above the larger 191 ms spread. The scalar lookup reduced whole selection by 9.45% across its two pairs. Its smaller saving, 0.875 s, exceeded the 0.354 s spread. Machine and ELF bytes, owners, counters and all eight ordered selection and refusal outcomes matched in every run. The three focused suites passed 191, 121 and 41 tests respectively in each of Debug and ReleaseFast.
+
+The word-pair name index was retired on the saved function. The targeted pass improved in both initial pairs, but the initial whole-selection gains were −45.657 ms with baseline first and +227.519 ms with candidate first. The confirmatory block gave +91.469 and +144.623 ms. The pooled mean gains, 22.906 and 186.071 ms, both fell below the predeclared 279.312 ms comparison threshold. All eight runs retained exact machine output, ELF and ordered outcomes. The later snapshot and lookup trials use the accepted dependency-copy compiler as their starting point.
+
+## Aggregate pointer views
+
+On the first named pointer query, each production selector checks for a named allocation of a pair of floats in the default address space. It remembers the answer for its immutable function and module context. If a root is possible, the original recursive search determines the view, including PHI inputs and removed or forward definitions. An absent root rules out all such views for that selector. [Pointer view and root test](../../src/codegen/x86_64/generic_cfg/aggregate_object.zig)
+
+| Change | Run order | Baseline selection | Candidate selection | Saving | Peak RSS change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Aggregate pointer root check | Baseline first | 10.150 s | 9.900 s | +0.249 s | +48 KiB |
+| Aggregate pointer root check | Candidate first | 10.100 s | 9.743 s | +0.357 s | -8 KiB |
+
+The two savings were 249.5 and 357.2 ms, above the 157.6 ms same-compiler spread. Whole selection fell 3.00% across the pairs. All four canonical machine outputs, ELF binaries and eight-step selection histories matched. The 16 focused tests passed in both modes, including direct and recursive views, named types and changes of context.
+
+## Integer-vector legalization
+
+The vector legalizer now creates replacement block arrays at the first instruction, parameter or terminator it rewrites. If that first rewrite occurs late, it copies the earlier blocks and preserves the original instruction prefix ahead of the replacement. A scalar function that needs no rewrite can return without allocating output blocks. A late-rewrite test verifies independent ownership for the blocks before and after the changed instruction. [Integer-vector legalizer](../../src/codegen/x86_64/generic_cfg/integer_vectors.zig) · [Focused tests](../../src/codegen/x86_64/generic_cfg/integer_vectors_tests.zig)
+
+| Change | Run order | Baseline selection | Candidate selection | Saving | Peak RSS change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Lazy integer-vector candidate | Baseline first | 9.667 s | 9.393 s | +0.274 s | -642852 KiB |
+| Lazy integer-vector candidate | Candidate first | 9.666 s | 9.301 s | +0.365 s | -642836 KiB |
+
+All 21 invocations on this function left the input unchanged. Within this pass, allocation calls fell from 125,912 to zero and requested bytes plus growth fell from 670,949,856 to zero in each replay. Pass time fell from 398 to 157 ms and from 388 to 158 ms. Process peak RSS fell by about 628 MiB in each order. The whole selection gains of 274 and 365 ms exceeded the 92 ms same-compiler spread. Every machine output, ELF and ordered selection decision matched. All 143 focused tests passed in Debug and ReleaseFast.
+
+The five admitted changes and the retired name index have separate evidence under `local-state/validations/` in the `select-body-{removal-snapshot,transaction-dependencies,occupied-registers,aggregate-pointer-views,integer-vector-candidates,word-pair-temporaries}-20261125` families. The dependency snapshot and the retired index each have two complete timing blocks. The other four admissions used their first block. The combined source and functional validation run belongs to `select-body-snapshot-lookup-stack-20261125/batch-01`.

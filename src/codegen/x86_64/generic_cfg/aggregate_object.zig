@@ -20,6 +20,31 @@ pub fn isF32PairType(context: ?*const x86_64_types.ReadOnlyModuleContext, ty: ir
     return compactEql(body, "{float,float}");
 }
 
+fn isPointerRoot(context: ?*const x86_64_types.ReadOnlyModuleContext, alloca: ir.AllocaInst) bool {
+    return alloca.allocated_ty_addrspace == null and isF32PairType(context, alloca.allocated_ty);
+}
+
+/// A production selector owns one immutable function and module context.
+pub const PointerRoots = struct {
+    function: *const ir.Function,
+    context: ?*const x86_64_types.ReadOnlyModuleContext,
+    present: ?bool = null,
+
+    pub fn mayHaveRoot(roots: *PointerRoots, function: *const ir.Function, context: ?*const x86_64_types.ReadOnlyModuleContext) bool {
+        if (function != roots.function or context != roots.context) return true;
+        if (roots.present) |present| return present;
+        // The original first-definition walk includes removed and forward results.
+        for (function.blocks.items) |block| for (block.instructions.items) |*inst| {
+            if (inst.result != null and inst.kind == .alloca and isPointerRoot(context, inst.kind.alloca)) {
+                roots.present = true;
+                return true;
+            }
+        };
+        roots.present = false;
+        return false;
+    }
+};
+
 pub fn pointerView(
     function: ir.Function,
     context: ?*const x86_64_types.ReadOnlyModuleContext,
@@ -37,7 +62,7 @@ fn pointerViewDepth(
     if (depth >= 8 or value != .named) return null;
     const instruction = findInstruction(function, value.named) orelse return null;
     return switch (instruction.kind) {
-        .alloca => |alloca| if (alloca.allocated_ty_addrspace == null and isF32PairType(context, alloca.allocated_ty))
+        .alloca => |alloca| if (isPointerRoot(context, alloca))
             .{ .offset = 0 }
         else
             null,

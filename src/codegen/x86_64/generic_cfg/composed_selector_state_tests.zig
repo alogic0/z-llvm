@@ -929,3 +929,315 @@ test "generic cfg selector preserves every live GPR alias across a call" {
     try std.testing.expect(try selector_state.liveScalarNameInReg(&selector, .rcx) == null);
     try std.testing.expect(try selector_state.livePairNameContainingReg(&selector, .rdi) == null);
 }
+
+fn journalKey(storage: []u8, prefix: []const u8, slot: usize, mask: usize) ![]const u8 {
+    var n: usize = 0;
+    while (true) : (n += 1) {
+        const name = try std.fmt.bufPrint(storage, "{s}-{d}", .{ prefix, n });
+        if ((std.hash_map.hashString(name) & mask) == slot) return name;
+    }
+}
+
+test "deferred removal restores original key backing and bucket order for both transaction owners" {
+    inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Transaction| {
+        for (0..3) |removed_index| {
+            for ([_]enum { none, distinct_slot, reused_slot, equal_spelling }{ .none, .distinct_slot, .reused_slot, .equal_spelling }) |replacement| {
+                const a = std.testing.allocator;
+                var machine = MachineFunction.init("removal-order", .{ .int = 64 });
+                defer machine.deinit(a);
+                var sel = ComposedBlockSelector.init(a, &machine);
+                defer sel.deinit();
+                sel.value_snapshot = .ready;
+                selector_state.beginPhysicalBindingFacts(&sel);
+                try sel.values.ensureTotalCapacity(8);
+                const mask = sel.values.capacity() - 1;
+                var storage: [4][32]u8 = undefined;
+                var names: [3][]const u8 = undefined;
+                for (&names, 0..) |*item, i| {
+                    item.* = try journalKey(&storage[i], "original", i * 2 + 1, mask);
+                    try selector_state.bindValueLoc(&sel, item.*, .rax);
+                }
+                const before_facts = sel.physical_binding_facts;
+                var original: [3]selector_types.ValueSnapshotEntry = undefined;
+                var it = sel.values.iterator();
+                for (&original) |*saved| {
+                    const entry = it.next().?;
+                    saved.* = .{ .name = entry.key_ptr.*, .binding = entry.value_ptr.* };
+                }
+                const name = names[removed_index];
+                const slot = @intFromPtr(sel.values.getEntry(name).?.key_ptr);
+                const alias = storage[3][0..name.len];
+                @memcpy(alias, name);
+                var tx = try Transaction.begin(&sel);
+                defer tx.deinit();
+                try std.testing.expect(selector_state.removeValueBinding(&sel, alias));
+                try std.testing.expectEqual(slot, sel.value_snapshot.pending.removed_key_slot.?);
+                if (replacement != .none) {
+                    const key = switch (replacement) {
+                        .distinct_slot => try journalKey(&storage[3], "next", 7, mask),
+                        .reused_slot => try journalKey(&storage[3], "next", removed_index * 2 + 1, mask),
+                        .equal_spelling => alias,
+                        .none => unreachable,
+                    };
+                    try selector_state.bindValueLoc(&sel, key, .eax);
+                    const added = sel.values.getEntry(key).?;
+                    try std.testing.expectEqual(replacement != .distinct_slot, @intFromPtr(added.key_ptr) == slot);
+                    try std.testing.expect(added.key_ptr.*.ptr == key.ptr);
+                    try std.testing.expect(sel.value_snapshot == .pending);
+                }
+                try tx.rollback();
+                const snapshot = if (Transaction == ValueTransaction) tx.snapshot.values else tx.values;
+                try std.testing.expectEqual(original.len, snapshot.len);
+                for (snapshot, original) |restored, expected| {
+                    try std.testing.expect(restored.name.ptr == expected.name.ptr);
+                    try std.testing.expectEqualDeep(expected.binding, restored.binding);
+                    try std.testing.expect(sel.values.getEntry(expected.name).?.key_ptr.*.ptr == expected.name.ptr);
+                }
+                try std.testing.expectEqual(original.len, sel.values.count());
+                try std.testing.expectEqualDeep(before_facts, sel.physical_binding_facts);
+            }
+        }
+    }
+}
+
+test "deferred removal materializes before a second mutation or nested transaction" {
+    inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Outer| {
+        const Inner = if (Outer == ValueTransaction) selector_state.AccumulatorDefinitionTransaction else ValueTransaction;
+        for ([_]enum { insert_first, remove_twice, overwrite, remove_inserted, nested }{ .insert_first, .remove_twice, .overwrite, .remove_inserted, .nested }) |action| {
+            const a = std.testing.allocator;
+            var machine = MachineFunction.init("removal-fallback", .{ .int = 64 });
+            defer machine.deinit(a);
+            var sel = ComposedBlockSelector.init(a, &machine);
+            defer sel.deinit();
+            sel.value_snapshot = .ready;
+            try sel.values.ensureTotalCapacity(8);
+            try selector_state.bindValueLoc(&sel, "old", .rax);
+            try selector_state.bindValueLoc(&sel, "kept", .eax);
+            {
+                var outer = try Outer.begin(&sel);
+                defer outer.deinit(); // An active transaction restores the original bindings.
+                if (action == .insert_first) try selector_state.bindValueLoc(&sel, "new", .eax);
+                try std.testing.expect(selector_state.removeValueBinding(&sel, "old"));
+                switch (action) {
+                    .insert_first => {},
+                    .remove_twice => try std.testing.expect(selector_state.removeValueBinding(&sel, "kept")),
+                    .overwrite => try selector_state.bindValueLoc(&sel, "kept", .rax),
+                    .remove_inserted => {
+                        try selector_state.bindValueLoc(&sel, "new", .rax);
+                        try std.testing.expect(selector_state.removeValueBinding(&sel, "new"));
+                    },
+                    .nested => {
+                        var inner = try Inner.begin(&sel);
+                        defer inner.deinit();
+                        try std.testing.expect(selector_state.removeValueBinding(&sel, "kept"));
+                        // Restoring an older capture first must materialize the child's own removal.
+                        try outer.rollback();
+                        try std.testing.expect(sel.values.contains("old") and sel.values.contains("kept"));
+                        try inner.rollback();
+                        try std.testing.expect(!sel.values.contains("old") and sel.values.contains("kept"));
+                    },
+                }
+                try std.testing.expect(sel.value_snapshot == .ready);
+            }
+            if (action != .nested) {
+                try std.testing.expectEqual(@as(usize, 2), sel.values.count());
+                try std.testing.expectEqual(ValueLoc.rax, sel.values.get("old").?.loc);
+                try std.testing.expectEqual(ValueLoc.eax, sel.values.get("kept").?.loc);
+            }
+        }
+    }
+}
+
+test "deferred removal materializes before failed reserves and growth" {
+    for ([_]enum { nested_oom, reserve_oom, rehash }{ .nested_oom, .reserve_oom, .rehash }) |action| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+        const a = failing.allocator();
+        var machine = MachineFunction.init("removal-growth", .{ .int = 64 });
+        defer machine.deinit(a);
+        var sel = ComposedBlockSelector.init(a, &machine);
+        defer sel.deinit();
+        sel.value_snapshot = .ready;
+        try selector_state.bindValueLoc(&sel, "original", .rax);
+        var keys: [32][8]u8 = undefined;
+        var n: usize = 0;
+        while (sel.values.unmanaged.available != 0) : (n += 1) {
+            const name = try std.fmt.bufPrint(&keys[n], "{d}", .{n});
+            try selector_state.bindValueLoc(&sel, name, .eax);
+        }
+        const count = sel.values.count();
+        const capacity = sel.values.capacity();
+        var tx = try ValueTransaction.begin(&sel);
+        defer tx.deinit();
+        try std.testing.expect(selector_state.removeValueBinding(&sel, "original"));
+        try selector_state.bindValueLoc(&sel, "temporary", .eax);
+        try std.testing.expect(sel.value_snapshot == .pending);
+        try std.testing.expectEqual(@as(u32, 0), sel.values.unmanaged.available);
+        if (action != .rehash) failing.fail_index = failing.alloc_index;
+        switch (action) {
+            .nested_oom => try std.testing.expectError(error.OutOfMemory, selector_state.AccumulatorDefinitionTransaction.begin(&sel)),
+            .reserve_oom => try std.testing.expectError(error.OutOfMemory, selector_state.bindValueLoc(&sel, "later", .rax)),
+            .rehash => {
+                try selector_state.bindValueLoc(&sel, "later", .rax);
+                try std.testing.expect(sel.values.capacity() > capacity);
+            },
+        }
+        failing.fail_index = std.math.maxInt(usize);
+        try std.testing.expect(sel.value_snapshot == .ready);
+        try tx.rollback();
+        try std.testing.expectEqual(count, sel.values.count());
+        try std.testing.expectEqual(ValueLoc.rax, sel.values.get("original").?.loc);
+        try std.testing.expect(!sel.values.contains("temporary") and !sel.values.contains("later"));
+    }
+}
+
+test "deferred removal of the sole binding survives abandonment or commits for either owner" {
+    inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Transaction| {
+        for ([_]bool{ false, true }) |commit| {
+            const a = std.testing.allocator;
+            var machine = MachineFunction.init("sole-removal", .{ .int = 64 });
+            defer machine.deinit(a);
+            var sel = ComposedBlockSelector.init(a, &machine);
+            defer sel.deinit();
+            sel.value_snapshot = .ready;
+            try selector_state.bindValueLoc(&sel, "old", .{ .scratch64 = .r8 });
+            {
+                var tx = try Transaction.begin(&sel);
+                defer tx.deinit();
+                if (Transaction == ValueTransaction) {
+                    try tx.seal();
+                    try tx.prepare();
+                    try tx.materializeAll();
+                } else {
+                    try std.testing.expect(try tx.prepare(.preserve, .spill_live) == null);
+                    try tx.define("result", .fullRax());
+                }
+                try std.testing.expect(selector_state.removeValueBinding(&sel, "old"));
+                try std.testing.expect(sel.value_snapshot == .pending);
+                if (commit) try tx.commit();
+            }
+            try std.testing.expectEqual(!commit, sel.values.contains("old"));
+            try std.testing.expectEqual(commit and Transaction != ValueTransaction, sel.values.contains("result"));
+            try std.testing.expect(sel.value_snapshot == .ready);
+        }
+    }
+}
+
+test "sole scalar register queries use canonical names and preserve interval boundaries" {
+    const a = std.testing.allocator;
+    const live = selector_state.liveScalarNameInRegExcept;
+    const conflict = selector_state.regConflictStatus;
+    for ([_]bool{ false, true }) |tracked| {
+        var machine = MachineFunction.init("sole-scalar", .{ .int = 64 });
+        defer machine.deinit(a);
+        var sel = ComposedBlockSelector.init(a, &machine);
+        defer sel.deinit();
+        if (tracked) selector_state.beginPhysicalBindingFacts(&sel);
+        var plan = SelectorAllocationPlan.init(a);
+        defer plan.deinit();
+        var original = "held".*;
+        var equal = original;
+        var table: selector_types.ReadOnlyTablePtrLoc = .{
+            .storage = .{ .reg = .r8 },
+            .symbol = "@table",
+            .shape = @import("../constant_table.zig").Description.i16_128,
+        };
+        try selector_state.bindValueLoc(&sel, &original, .{ .arg32 = .r9 });
+        try selector_state.bindValueLoc(&sel, &equal, .{ .readonly_table_ptr = table });
+        equal[0] = 'X'; // The canonical map still borrows original.
+        try std.testing.expect(conflict(&sel, .r8) == null);
+        try std.testing.expect(try live(&sel, .r8, null) == null);
+        sel.allocation_plan = &plan;
+        sel.current_position = 5;
+        try std.testing.expectEqual(@as(?bool, false), conflict(&sel, .r8)); // Unknown interval.
+        try std.testing.expect((try live(&sel, .r8, null)).?.ptr == original[0..].ptr);
+        try std.testing.expect(try live(&sel, .r8, "held") == null);
+        try std.testing.expect(conflict(&sel, .r9) == null);
+        for ([_]usize{ 4, 5, 6 }) |end| {
+            try plan.interval_ends.put(&original, end);
+            try std.testing.expectEqual(@as(?bool, end < 5), conflict(&sel, .r8));
+            try std.testing.expectEqual(end > 5, (try live(&sel, .r8, "another")) != null);
+        }
+        // A second scalar prevents trusting the last writer. Only the older name is live.
+        try selector_state.bindValueLoc(&sel, "alias", .{ .scratch32 = .r8 });
+        try plan.interval_ends.put("alias", 4);
+        try std.testing.expect((try live(&sel, .r8, null)).?.ptr == original[0..].ptr);
+        try std.testing.expect(try live(&sel, .r8, "held") == null);
+        try std.testing.expect(selector_state.removeValueBinding(&sel, "alias"));
+        try std.testing.expect(sel.last_scalar_names[@backingInt(x86_64_types.ArgReg.r8)] == null);
+        try std.testing.expect((try live(&sel, .r8, null)).?.ptr == original[0..].ptr);
+        // A live pair conflicts even though the scalar expired. Either pair limb counts.
+        try plan.interval_ends.put(&original, 1);
+        try selector_state.bindValueLoc(&sel, "pair", .{ .arg128 = .{ .lo = .rdi, .hi = .r8 } });
+        try plan.interval_ends.put("pair", 6);
+        try std.testing.expectEqual(@as(?bool, false), conflict(&sel, .rdi));
+        try std.testing.expectEqual(@as(?bool, false), conflict(&sel, .r8));
+        try std.testing.expect(try live(&sel, .r8, null) == null);
+        table.storage = .{ .spill = .slot0 };
+        try selector_state.bindValueLoc(&sel, &original, .{ .readonly_table_ptr = table });
+        try std.testing.expect(selector_state.removeValueBinding(&sel, "pair"));
+        try std.testing.expect(conflict(&sel, .r8) == null);
+    }
+}
+
+test "sole scalar register lookup preserves populated dependency errors even when ignored" {
+    const a = std.testing.allocator;
+    var machine = MachineFunction.init("sole-dependency", .{ .int = 64 });
+    defer machine.deinit(a);
+    var sel = ComposedBlockSelector.init(a, &machine);
+    defer sel.deinit();
+    selector_state.beginPhysicalBindingFacts(&sel);
+    try selector_state.bindValueLoc(&sel, "index", .{ .scratch64 = .r8 });
+    try selector_state.bindValueLoc(&sel, "owner", .{ .stack_i32_ptr = .{
+        .disp = 4,
+        .index = .{ .reg = .r8, .name = "index" },
+    } });
+    const live = selector_state.liveScalarNameInRegExcept;
+    try std.testing.expectError(error.AddressDependencyMissingPlan, live(&sel, .r8, "index"));
+    var plan = SelectorAllocationPlan.init(a);
+    defer plan.deinit();
+    sel.allocation_plan = &plan;
+    sel.current_position = 3;
+    try plan.interval_ends.put("index", 1);
+    try std.testing.expectError(error.AddressDependencyMissingOwnerPlanEntry, live(&sel, .r8, "index"));
+    try plan.interval_ends.put("owner", 4);
+    try std.testing.expectEqualStrings("index", (try live(&sel, .r8, null)).?);
+    try std.testing.expect(try live(&sel, .r8, "index") == null);
+}
+
+test "sole scalar register witnesses survive failed reserve and rebuild from either rollback" {
+    inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Transaction| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+        const a = failing.allocator();
+        var machine = MachineFunction.init("sole-rollback", .{ .int = 64 });
+        defer machine.deinit(a);
+        var sel = ComposedBlockSelector.init(a, &machine);
+        defer sel.deinit();
+        sel.value_snapshot = .ready;
+        selector_state.beginPhysicalBindingFacts(&sel);
+        var plan = SelectorAllocationPlan.init(a);
+        defer plan.deinit();
+        sel.allocation_plan = &plan;
+        var original = "kept".*;
+        try selector_state.bindValueLoc(&sel, &original, .{ .scratch64 = .r8 });
+        var storage: [32][8]u8 = undefined;
+        var n: usize = 0;
+        while (sel.values.unmanaged.available != 0) : (n += 1) {
+            const key = try std.fmt.bufPrint(&storage[n], "{d}", .{n});
+            try selector_state.bindValueLoc(&sel, key, .{ .spill64 = .slot0 });
+        }
+        var tx = try Transaction.begin(&sel);
+        defer tx.deinit();
+        failing.fail_index = failing.alloc_index;
+        try std.testing.expectError(error.OutOfMemory, selector_state.bindValueLoc(&sel, "kept", .{ .scratch64 = .r9 }));
+        failing.fail_index = std.math.maxInt(usize);
+        const live = selector_state.liveScalarNameInRegExcept;
+        try std.testing.expect((try live(&sel, .r8, null)).?.ptr == original[0..].ptr);
+        try std.testing.expect(try live(&sel, .r9, null) == null);
+        try std.testing.expect(selector_state.removeValueBinding(&sel, "kept"));
+        try selector_state.bindValueLoc(&sel, "temporary", .{ .arg64 = .r9 });
+        try tx.rollback();
+        try std.testing.expect((try live(&sel, .r8, null)).?.ptr == original[0..].ptr);
+        try std.testing.expect(sel.last_scalar_names[@backingInt(x86_64_types.ArgReg.r8)].?.ptr == original[0..].ptr);
+        try std.testing.expect(try live(&sel, .r9, null) == null);
+    }
+}
