@@ -159,6 +159,13 @@ pub const PhysicalBindingFacts = struct {
     pair: [6]usize = @splat(0),
     xmm: [8]usize = @splat(0),
 
+    pub fn allRegistersEmpty(facts: *const PhysicalBindingFacts) bool {
+        return facts.active and facts.accumulator == 0 and
+            std.mem.allEqual(usize, &facts.scalar, 0) and
+            std.mem.allEqual(usize, &facts.pair, 0) and
+            std.mem.allEqual(usize, &facts.xmm, 0);
+    }
+
     pub fn accumulatorEmpty(facts: PhysicalBindingFacts) bool {
         return facts.active and facts.accumulator == 0;
     }

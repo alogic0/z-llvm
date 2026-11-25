@@ -3173,6 +3173,9 @@ pub fn spillLiveValuesForCfgBoundary(selector: *ComposedBlockSelector) !void {
 }
 
 fn liveRegisterValueName(selector: *const ComposedBlockSelector) !?[]const u8 {
+    // A populated dependency domain validates bindings even at non-register locations.
+    if (selector.address_dependencies.count() == 0 and selector.physical_binding_facts.allRegistersEmpty()) return null;
+
     var it = selector.values.iterator();
     while (it.next()) |entry| {
         if (!try valueIsLiveAfterCurrent(selector, entry.key_ptr.*)) continue;

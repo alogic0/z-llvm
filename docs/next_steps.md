@@ -1,11 +1,11 @@
 # Next steps
 
-**Next x86_64 experiment.** Test an early return in `liveRegisterValueName`
-when the selector's physical binding counts are active and all zero, and it
-has no address dependencies. On the saved `Select.body`, 4,216 searches met
-those conditions and examined 117,275,345 entries without finding a register
-to spill. Compare block-lowering and selection times in alternating runs and
-check retry outcomes and emitted bytes. [Block-lowering measurements](evidence/select_body_block_lowering_20261124.md)
+**Select.body register search completed November 24, 2026.** The x86_64
+selector skips the boundary scan when active counts prove all physical
+registers are empty and there are no address dependencies. On the saved
+function, two alternating pairs reduced block-lowering time by 23.0% and
+whole-selection time by 14.2%. Retry outcomes, machine instructions, owners
+and ELF bytes matched. [Guard benchmark](evidence/select_body_block_lowering_20261124.md#register-guard-benchmark)
 
 **Completed November 24, 2026.** Incremental Select.body liveness is adopted.
 Two alternating pairs on the saved function reduced complete liveness time by

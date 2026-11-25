@@ -30,7 +30,7 @@ These are the five largest instruction or terminator totals across attempts. Eac
 
 The branch totals include `liveRegisterValueName`. Across all terminators, this helper took 13.662 s and 13.854 s. Each run made 6,523 searches, examined 185,091,011 value entries and returned a register-backed name 217 times. A boundary can search more than once because each successful spill is followed by another search. The GEP definition lookup, by comparison, accounted for less than one second of the GEP total in the first run.
 
-## Next experiment
+## Searches eligible for an early return
 
 A fifth replay counted the physical register bindings and address dependencies at the start of each search. All 6,523 searches had active binding counts and an empty address-dependency table. The counts split the work into two groups.
 
@@ -39,9 +39,7 @@ A fifth replay counted the physical register bindings and address dependencies a
 | Zero | 4,216 | 117,275,345 | 0 |
 | One or more | 2,307 | 67,815,666 | 217 |
 
-Test returning immediately from `liveRegisterValueName` when the address-dependency table is empty and the active counts for the accumulator, scalar registers, register pairs and XMM registers are all zero. This would skip 63.4% of entry visits on the saved function. The timing benefit still needs measurement. A populated dependency table must keep its validation and error behavior, and inactive binding counts require the existing search. The scalar counts include register-backed read-only table pointers. [Physical binding accounting](../../src/codegen/x86_64/generic_cfg/selector_types.zig)
-
-Exercise the guard and its fallback with focused tests, including a populated dependency table and register-backed values that need spilling. Then alternate baseline and candidate runs on the saved function with the detailed observers disabled. Compare whole selection and block-lowering time, and verify the ordered retry decisions, refusal locations, machine instructions, selection owners and ELF bytes.
+The zero-binding group accounts for 63.4% of entry visits. The selector already maintains counts for the accumulator, scalar registers, register pairs and XMM registers. The scalar counts include register-backed read-only table pointers. When these counts are active and all zero, and the address-dependency table is empty, the search can return immediately. A populated dependency table requires the original search to validate bindings and report errors. Inactive counts also require the original search. [Physical binding accounting](../../src/codegen/x86_64/generic_cfg/selector_types.zig)
 
 ## Replay and output checks
 
@@ -50,3 +48,16 @@ The replay used the pinned Zig 0.17.0 ReleaseFast build for x86_64 Linux and loa
 Both focused traces and the count-only replay matched the ordinary event trace on all eight retry outcomes and refusal locations. All five processes produced byte-identical canonical machine instructions, selection-owner manifests and flushed ELF objects. The selected machine had 202,927 instructions. Against the earlier liveness experiment, the two changed bounded memory fills account for 92 more bytes of machine code and an 80-byte increase in ELF size, including layout changes.
 
 The local evidence is under `local-state/validations/select-body-block-lowering-20261124/batch-01/`. The per-attempt timings and observer comparisons are in `analysis-01/`, the search counts are in `boundary-count-01/summary.json`, and the independent review is in `reviewer/verdict.md`.
+
+## Register guard benchmark
+
+The early return reduced block-lowering time by **23.0%** and whole-selection time by **14.2%** on the saved function. The comparison used four fresh processes on CPU 6, with the unchanged compiler at `22431f1a` and the candidate built with the same pinned Zig and ReleaseFast flags. Both roles recorded ordinary retry events with detailed profiling disabled. Block times include the three refused attempts and the accepted attempt.
+
+| Run order | Baseline block lowering | Guard block lowering | Baseline selection | Guard selection |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline then guard | 40.989 s | 31.326 s | 66.607 s | 56.902 s |
+| Guard then baseline | 39.954 s | 31.020 s | 65.641 s | 56.553 s |
+
+Percentages compare the summed times across both pairs. The guard saved 8.93–9.66 s in block lowering and 9.09–9.71 s in whole selection. The largest difference between runs of the same binary was 1.04 s for lowering and 0.97 s for selection. Peak resident memory was 408 KiB lower with the guard in each pair.
+
+All four runs matched on canonical machine instructions, the complete ELF object, selection owners and input context. All eight retry outcomes and their refusal locations matched the original replay. Focused Debug and ReleaseFast tests cover actual spills for every register class and register-backed table pointers, dead bindings, inactive counts, rollback, and errors in populated dependency tables. The comparison and validation records are under `local-state/validations/select-body-register-guard-20261124/batch-01/`.

@@ -126,6 +126,81 @@ const allocateSelectorIntervals = stage2_planning.allocateSelectorIntervals;
 const stage2SpillReservedBytes = stage2_planning.stage2SpillReservedBytes;
 const selectorValueMetadata = stage2_planning.selectorValueMetadata;
 
+test "generic cfg selector physical boundary spills occupied register classes with tracked and untracked facts" {
+    const table: selector_types.ReadOnlyTablePtrLoc = .{
+        .storage = .{ .reg = .r9 },
+        .symbol = "@table",
+        .shape = @import("../constant_table.zig").Description.i16_128,
+    };
+    var spilled_table = table;
+    spilled_table.storage = .{ .spill = .slot0 };
+    const Case = struct { initial: ValueLoc, spilled: ValueLoc };
+    const cases = [_]Case{
+        .{ .initial = .rax, .spilled = .{ .spill64 = .slot0 } },
+        .{ .initial = .{ .scratch64 = .r9 }, .spilled = .{ .spill64 = .slot0 } },
+        .{ .initial = .{ .arg128 = .{ .lo = .r8, .hi = .r9 } }, .spilled = .{ .spill128 = .{ .lo = .slot0, .hi = .slot2 } } },
+        .{ .initial = .{ .xmm = .{ .reg = .xmm7, .bits = 64 } }, .spilled = .{ .spill_fp = .{ .frame_index = .slot0, .bits = 64 } } },
+        .{ .initial = .{ .readonly_table_ptr = table }, .spilled = .{ .readonly_table_ptr = spilled_table } },
+    };
+    for ([_]bool{ false, true }) |tracked| {
+        for (cases) |case| {
+            var machine = MachineFunction.init("boundary-spill", .{ .int = 64 });
+            defer machine.deinit(std.testing.allocator);
+            var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+            defer selector.deinit();
+            var plan = SelectorAllocationPlan.init(std.testing.allocator);
+            defer plan.deinit();
+            selector.allocation_plan = &plan;
+            selector.stack_frame_bytes = 64;
+            selector.current_position = 2;
+            if (tracked) selector_state.beginPhysicalBindingFacts(&selector);
+            try selector_state.bindValueLoc(&selector, "value", case.initial);
+            try std.testing.expect(!selector.physical_binding_facts.allRegistersEmpty());
+
+            try plan.interval_ends.put("value", 2);
+            try selector_state.spillLiveValuesForCfgBoundary(&selector);
+            try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+            try std.testing.expectEqualDeep(case.initial, selector_state.valueLoc(&selector, "value").?);
+
+            try plan.interval_ends.put("value", 3);
+            try selector_state.spillLiveValuesForCfgBoundary(&selector);
+            try std.testing.expectEqualDeep(case.spilled, selector_state.valueLoc(&selector, "value").?);
+            try std.testing.expectEqual(tracked, selector.physical_binding_facts.allRegistersEmpty());
+            const emitted: usize = if (case.spilled == .spill128) 2 else 1;
+            try std.testing.expectEqual(emitted, machine.instructions.items.len);
+            try selector_state.spillLiveValuesForCfgBoundary(&selector);
+            try std.testing.expectEqual(emitted, machine.instructions.items.len);
+        }
+    }
+}
+
+test "generic cfg selector physical boundary validates populated dependencies with zero register occupants" {
+    var machine = MachineFunction.init("boundary-dependencies", .{ .int = 64 });
+    defer machine.deinit(std.testing.allocator);
+    var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer selector.deinit();
+    selector_state.beginPhysicalBindingFacts(&selector);
+    try selector_state.bindValueLoc(&selector, "index", .{ .spill64 = .slot0 });
+    try selector_state.bindValueLoc(&selector, "pointer", .{ .stack_i32_ptr = .{
+        .disp = 4,
+        .index = .{ .reg = .r8, .name = "index" },
+    } });
+    try std.testing.expect(selector.physical_binding_facts.allRegistersEmpty());
+    try std.testing.expectEqual(@as(usize, 1), selector.address_dependencies.count());
+    try std.testing.expectError(error.AddressDependencyMissingPlan, selector_state.spillLiveValuesForCfgBoundary(&selector));
+
+    var plan = SelectorAllocationPlan.init(std.testing.allocator);
+    defer plan.deinit();
+    selector.allocation_plan = &plan;
+    try plan.interval_ends.put("index", 1);
+    try std.testing.expectError(error.AddressDependencyMissingOwnerPlanEntry, selector_state.spillLiveValuesForCfgBoundary(&selector));
+    try plan.interval_ends.put("pointer", 4);
+    try selector_state.spillLiveValuesForCfgBoundary(&selector);
+    try std.testing.expect(selector_state.removeValueBinding(&selector, "index"));
+    try std.testing.expectError(error.AddressDependencyMissingBinding, selector_state.spillLiveValuesForCfgBoundary(&selector));
+    try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+}
+
 test "generic cfg selector virtual register metadata follows assignment class" {
     try std.testing.expectEqual(VirtualRegMetadata{ .class = .gpr32, .bits = 32 }, selector_state.virtualRegMetadata(.eax));
     try std.testing.expectEqual(VirtualRegMetadata{ .class = .gpr64, .bits = 64 }, selector_state.virtualRegMetadata(.rax));
