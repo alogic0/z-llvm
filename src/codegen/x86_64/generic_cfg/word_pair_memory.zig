@@ -3,6 +3,7 @@
 //! or its ABI. LLVM's SelectionDAG splits aggregate memory operations similarly.
 const std = @import("std");
 const ir = @import("../../../ir.zig");
+const named_lookup = @import("../../../ir/named_type_lookup.zig");
 const target = @import("../../../target.zig");
 const machine = @import("../machine.zig");
 const uses = @import("stage2_planning.zig");
@@ -10,19 +11,13 @@ const addresses = @import("../symbol_address.zig");
 
 const word: ir.Type = .{ .int = 64 };
 
-fn pairTypes(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type, depth: u8) ?[2]ir.Type {
+fn pairTypes(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type, depth: u8, cache: ?*named_lookup.Cache) ?[2]ir.Type {
     if (depth >= 8 or ty != .aggregate) return null;
     const body = std.mem.trim(u8, ty.aggregate, " \t");
     if (std.mem.startsWith(u8, body, "%")) {
         const ctx = context orelse return null;
-        var definition_body: ?[]const u8 = null;
-        for (ctx.named_types) |named| {
-            if (ir.identifiers.eql(named.name, body[1..])) {
-                if (definition_body != null) return null;
-                definition_body = named.body;
-            }
-        }
-        return pairTypes(context, .{ .aggregate = definition_body orelse return null }, depth + 1);
+        const definition_body = named_lookup.body(ctx.named_types, .decoded, body[1..], cache) orelse return null;
+        return pairTypes(context, .{ .aggregate = definition_body }, depth + 1, cache);
     }
     // Match the complete field list. A field-count helper can stop at an
     // unresolved trailing named field, which must never shrink an allocation.
@@ -31,7 +26,7 @@ fn pairTypes(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type, depth:
     if (body.len < 2 or body[0] != '{' or body[body.len - 1] != '}') return null;
     const inner = std.mem.trim(u8, body[1 .. body.len - 1], " \t");
     if (!std.mem.startsWith(u8, inner, "{") and !std.mem.startsWith(u8, inner, "%")) return null;
-    return pairTypes(context, .{ .aggregate = inner }, depth + 1);
+    return pairTypes(context, .{ .aggregate = inner }, depth + 1, cache);
 }
 
 pub fn spelling(body: []const u8, expected: []const u8) bool {
@@ -45,7 +40,11 @@ pub fn spelling(body: []const u8, expected: []const u8) bool {
 }
 
 pub fn isIntegerPair(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type) bool {
-    const fields = pairTypes(context, ty, 0) orelse return false;
+    return isIntegerPairWithCache(context, ty, null);
+}
+
+pub fn isIntegerPairWithCache(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type, cache: ?*named_lookup.Cache) bool {
+    const fields = pairTypes(context, ty, 0, cache) orelse return false;
     return fields[0].eql(word) and fields[1].eql(word);
 }
 
@@ -73,14 +72,14 @@ pub fn supportsLayout(context: ?*const machine.ReadOnlyModuleContext) bool {
 }
 
 test "pair storage rejects padding unresolved tails arrays packing and other address spaces" {
-    try std.testing.expect(pairTypes(null, .{ .aggregate = "{ { ptr, i64 } }" }, 0) != null);
+    try std.testing.expect(pairTypes(null, .{ .aggregate = "{ { ptr, i64 } }" }, 0, null) != null);
     try std.testing.expect(isIntegerPair(null, .{ .aggregate = "{ { i64, i64 } }" }));
     for ([_][]const u8{
         "{ ptr, i64, %Unknown }", "{ ptr, i64, i8 }",     "{ ptr, i32 }",
         "<{ ptr, i64 }>",         "[2 x i64]",            "{ ptr addrspace(1), i64 }",
         "{ float, float }",       "{ { ptr, i64 }, i8 }", "%Unresolved",
         "{ ptr, ptr }",           "{ i64, ptr }",         "{ i64, i64, %Unknown }",
-    }) |text| try std.testing.expect(pairTypes(null, .{ .aggregate = text }, 0) == null);
+    }) |text| try std.testing.expect(pairTypes(null, .{ .aggregate = text }, 0, null) == null);
 }
 
 fn definition(function: ir.Function, name: []const u8) ?ir.Instruction {
@@ -129,11 +128,13 @@ fn address(allocator: std.mem.Allocator, function: ir.Function, block: *ir.Basic
 
 pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*const machine.ReadOnlyModuleContext) !?ir.Function {
     if (!supportsLayout(context)) return null;
+    var names = named_lookup.Cache{ .allocator = allocator, .definitions = if (context) |ctx| ctx.named_types else &.{}, .equality = .decoded };
+    defer names.deinit();
     var slots = std.StringHashMap(void).init(allocator);
     for (function.blocks.items) |block| for (block.instructions.items) |inst| {
         if (inst.removed or inst.kind != .alloca or inst.result == null) continue;
         const alloca = inst.kind.alloca;
-        if (pairTypes(context, alloca.allocated_ty, 0) == null or !alloca.isSingleObject() or alloca.allocated_ty_addrspace != null) continue;
+        if (pairTypes(context, alloca.allocated_ty, 0, &names) == null or !alloca.isSingleObject() or alloca.allocated_ty_addrspace != null) continue;
         if (alloca.attrs) |attrs| {
             var fields = std.mem.splitScalar(u8, attrs, ',');
             while (fields.next()) |raw| {
@@ -152,9 +153,9 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
     // loads, vectors, padding and unresolved definitions at their boundaries.
     var constructors = std.StringHashMap(void).init(allocator);
     for (function.blocks.items) |block| for (block.instructions.items) |inst| {
-        if (inst.removed or inst.kind != .insertvalue or pairTypes(context, inst.kind.insertvalue.aggregate_ty, 0) == null) continue;
+        if (inst.removed or inst.kind != .insertvalue or pairTypes(context, inst.kind.insertvalue.aggregate_ty, 0, &names) == null) continue;
         const insert = inst.kind.insertvalue;
-        const types = pairTypes(context, insert.aggregate_ty, 0).?;
+        const types = pairTypes(context, insert.aggregate_ty, 0, &names).?;
         const index = fieldIndex(insert.indices) orelse return null;
         if (!insert.value_ty.eql(types[index])) return null;
         try constructors.put(inst.result orelse return null, {});
@@ -201,14 +202,14 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                 const extract = inst.kind.extractvalue;
                 const index = fieldIndex(extract.indices).?;
                 const value = leaf(function, extract.aggregate, extract.aggregate_ty, index, 0).?;
-                const ty = pairTypes(context, extract.aggregate_ty, 0).?[index];
+                const ty = pairTypes(context, extract.aggregate_ty, 0, &names).?[index];
                 if (ty == .ptr) {
                     _ = try address(allocator, function, &block, &serial, value, 0, inst.result);
                 } else try block.instructions.append(allocator, .{ .result = inst.result, .kind = .{ .binary = .{ .op = .add, .ty = word, .lhs = value, .rhs = .{ .int = 0 } } } });
                 continue;
             } else if (!inst.removed and inst.kind == .store and inst.kind.store.value == .named and constructors.contains(inst.kind.store.value.named)) {
                 const store = inst.kind.store;
-                const types = pairTypes(context, store.ty, 0).?;
+                const types = pairTypes(context, store.ty, 0, &names).?;
                 for (types, 0..) |ty, index| {
                     const ptr = try address(allocator, function, &block, &serial, store.ptr, index * 8, null);
                     var scalar = store;

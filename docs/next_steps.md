@@ -1,9 +1,9 @@
 # Next steps
 
-**Select.body selection costs.** The x86_64 selector uses tracked register
-occupancy to answer scratch-register queries when there are no indexed-address
-dependencies. This reduced whole selection time by 9.94% on the saved function
-and preserved the emitted bytes and retry decisions. [Paired measurements](evidence/select_body_selection_costs_20261125.md)
+**Select.body selection costs.** Three x86_64 legalizer passes now remember
+named-type lookups for the duration of a pass. Whole selection time fell 24.24%
+on top of the scratch-register improvement, with identical machine and ELF
+bytes and retry decisions. [Paired measurements](evidence/select_body_selection_costs_20261125.md)
 
 **Select.body register conflicts.** The x86_64 selector now uses its existing
 scalar and pair counts to skip searches of provably empty registers. On the

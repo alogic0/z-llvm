@@ -2,7 +2,7 @@
 //! or backend support. Callers select native defaults and admission separately.
 const std = @import("std");
 const ir = @import("../ir/core.zig");
-const identifiers = @import("../ir/identifiers.zig");
+const named_lookup = @import("../ir/named_type_lookup.zig");
 const parser = @import("../ir/parser_types_values.zig");
 const syntax = @import("../ir/parser_syntax.zig");
 const Fields = @import("../ir/structure.zig").Fields;
@@ -14,7 +14,7 @@ pub const Facts = struct {
 };
 
 pub const Options = struct {
-    identifier_equality: enum { spelling, decoded } = .decoded,
+    identifier_equality: named_lookup.Equality = .decoded,
     max_depth: u8 = 32,
     max_extent: u64 = std.math.maxInt(u64),
     max_array_count: u64 = std.math.maxInt(u64),
@@ -28,6 +28,7 @@ pub const Query = struct {
     text: []const u8,
     named_types: []const ir.NamedTypeDefinition,
     options: Options,
+    name_cache: ?*named_lookup.Cache = null,
 
     pub fn init(text: []const u8, named_types: []const ir.NamedTypeDefinition, options: Options) ?Query {
         if (options.max_depth == 0 or options.max_depth > 64) return null;
@@ -77,18 +78,7 @@ pub const Query = struct {
     }
 
     fn resolve(self: Query, name: []const u8) ?ir.Type {
-        var found: ?[]const u8 = null;
-        for (self.named_types) |named| {
-            const matches = switch (self.options.identifier_equality) {
-                .spelling => std.mem.eql(u8, named.name, name),
-                .decoded => identifiers.eql(named.name, name),
-            };
-            if (matches) {
-                if (found != null) return null;
-                found = named.body;
-            }
-        }
-        return parse(found orelse return null);
+        return parse(named_lookup.body(self.named_types, self.options.identifier_equality, name, self.name_cache) orelse return null);
     }
 
     fn queryDepth(self: Query, ty: ir.Type, depth: u8) ?Facts {

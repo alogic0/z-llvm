@@ -3,6 +3,7 @@
 const std = @import("std");
 const ir = @import("../../../ir.zig");
 const geometry = @import("../../../target/module_layout.zig");
+const named_lookup = @import("../../../ir/named_type_lookup.zig");
 const machine = @import("../machine.zig");
 const pairs = @import("word_pair_memory.zig");
 
@@ -23,7 +24,13 @@ pub fn fieldInfo(context: ?*const machine.ReadOnlyModuleContext, source: ir.Type
 }
 
 pub fn query(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type) ?Layout {
-    const facts = (queryContext(context) orelse return null).query(ty) orelse return null;
+    return queryWithCache(context, ty, null);
+}
+
+pub fn queryWithCache(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type, cache: ?*named_lookup.Cache) ?Layout {
+    var layout = queryContext(context) orelse return null;
+    layout.name_cache = cache;
+    const facts = layout.query(ty) orelse return null;
     return .{ .bytes = @intCast(facts.allocation_bytes), .alignment = @intCast(facts.abi_alignment) };
 }
 

@@ -12,3 +12,14 @@ The original search checked 1,070,378,742 bindings across 41,195 calls. It retur
 | Candidate first | 40.974 s | 37.319 s | 24.307 s | 19.568 s |
 
 Across both pairs, selection time fell 9.94% and block lowering time fell 19.63%. The smaller selection gain was 3.655 s. The largest difference between runs of the same binary was 0.942 s. Candidate peak RSS was 48 KiB lower in the first pair and 8 KiB lower in the second. All 396 focused tests passed in both Debug and ReleaseFast. The diagnostic, exact comparisons and raw timings are under `local-state/validations/select-body-scratch-register-20261125/batch-01/`.
+
+## Named-type lookup in legalization
+
+Three legalizer passes repeatedly searched the same immutable module table. Of 38,656 lookups, 37,658 repeated the same spelling in the same pass and lookup context. Those repeats took 9.806 s of the diagnostic's 10.078 s of table scanning. The map remembers the original lookup result for the duration of a pass, including an unresolved result for a missing or ambiguous name. The caller still parses a unique definition and applies its own depth and layout checks. The map owns a copy of each query spelling. If it cannot allocate an entry, it returns the result of the search it just performed. Tests cover quoted and escaped names, the numeric namespace, duplicates, misses, changed query buffers, depth and allocation failure. [Named-type lookup](../../src/ir/named_type_lookup.zig)
+
+| Run order | Selection before | Selection after | Three passes before | Three passes after |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline first | 36.025 s | 27.452 s | 8.610 s | 0.353 s |
+| Candidate first | 35.407 s | 26.663 s | 8.490 s | 0.329 s |
+
+Whole selection time fell 24.24% across these pairs. The two savings of 8.573 s and 8.744 s exceeded the 0.789 s largest same-binary difference. Output bytes and retry decisions matched in all four runs. The three legalizers made 1,030 additional allocations totalling 147,574 additional bytes per run. Peak process RSS rose by 184 KiB and 1,132 KiB in the two pairs. All 31 focused tests passed in both build modes. The accepted four runs are under `local-state/validations/select-body-named-types-20261125/batch-01/timing-02/`. The first timing preflight stopped before executing a role when the executable's reported disk allocation changed by one block. Its complete content hash and length matched the production build.

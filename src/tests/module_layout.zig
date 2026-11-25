@@ -2,6 +2,30 @@ const std = @import("std");
 const ir = @import("../ir/core.zig");
 const layout = @import("../target/module_layout.zig");
 const parser = @import("../ir/parser_types_values.zig");
+const named_lookup = @import("../ir/named_type_lookup.zig");
+
+test "module layout cached definitions preserve depth, forward references and equality mode" {
+    const names = [_]ir.NamedTypeDefinition{
+        .{ .name = "Forward", .body = "%Later", .raw = "" },
+        .{ .name = "Later", .body = "i32", .raw = "" },
+        .{ .name = "Cycle", .body = "%Cycle", .raw = "" },
+        .{ .name = "BadBody", .body = "!", .raw = "" },
+    };
+    for ([_]named_lookup.Equality{ .decoded, .spelling }) |mode| {
+        var cache = named_lookup.Cache{ .allocator = std.testing.allocator, .definitions = &names, .equality = mode };
+        defer cache.deinit();
+        var query = layout.Query.init("e", &names, .{ .identifier_equality = mode, .max_depth = 3 }).?;
+        query.name_cache = &cache;
+        for (0..2) |_| {
+            try std.testing.expectEqual(@as(u64, 4), query.query(.{ .aggregate = "%Forward" }).?.allocation_bytes);
+            try std.testing.expect((query.query(.{ .aggregate = "%\"Later\"" }) != null) == (mode == .decoded));
+            try std.testing.expect(query.query(.{ .aggregate = "%Cycle" }) == null);
+            try std.testing.expect(query.query(.{ .aggregate = "%BadBody" }) == null);
+        }
+        query.options.max_depth = 2;
+        try std.testing.expect(query.query(.{ .aggregate = "%Forward" }) == null);
+    }
+}
 
 fn facts(text: []const u8, ty: []const u8) !layout.Facts {
     return layout.Query.init(text, &.{}, .{}).?.query(try parser.parseType(ty)) orelse error.TestUnexpectedResult;

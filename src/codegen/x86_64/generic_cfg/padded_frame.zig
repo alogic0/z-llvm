@@ -3,6 +3,7 @@
 //! This does not legalize aggregate values or alter the source module/ABI.
 const std = @import("std");
 const ir = @import("../../../ir.zig");
+const named_lookup = @import("../../../ir/named_type_lookup.zig");
 const syntax = @import("../../../ir/parser_syntax.zig");
 const target = @import("../../../target.zig");
 const machine = @import("../machine.zig");
@@ -16,16 +17,16 @@ fn trim(text: []const u8) []const u8 {
 }
 
 pub fn size(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type, depth: u8) ?u32 {
+    return sizeWithCache(context, ty, depth, null);
+}
+
+fn sizeWithCache(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type, depth: u8, cache: ?*named_lookup.Cache) ?u32 {
     if (depth >= 8 or ty != .aggregate) return null;
     const body = trim(ty.aggregate);
     if (std.mem.startsWith(u8, body, "%")) {
         const ctx = context orelse return null;
-        var found: ?[]const u8 = null;
-        for (ctx.named_types) |named| if (ir.identifiers.eql(named.name, body[1..])) {
-            if (found != null) return null;
-            found = named.body;
-        };
-        return size(context, .{ .aggregate = found orelse return null }, depth + 1);
+        const definition = named_lookup.body(ctx.named_types, .decoded, body[1..], cache) orelse return null;
+        return sizeWithCache(context, .{ .aggregate = definition }, depth + 1, cache);
     }
     if (body.len < 2 or body[0] != '{' or body[body.len - 1] != '}' or
         (syntax.findTopLevelTokenEnd(body) orelse return null) != body.len) return null;
@@ -41,10 +42,10 @@ pub fn size(context: ?*const machine.ReadOnlyModuleContext, ty: ir.Type, depth: 
         rest = if (comma) |index| trim(rest[index + 1 ..]) else "";
         if (comma != null and rest.len == 0) return null;
     }
-    if (count == 1) return size(context, .{ .aggregate = fields[0] }, depth + 1);
+    if (count == 1) return sizeWithCache(context, .{ .aggregate = fields[0] }, depth + 1, cache);
     if (count != 3 or !std.mem.eql(u8, fields[1], "i16") or !pairs.spelling(fields[2], "[6xi8]")) return null;
     if (std.mem.eql(u8, fields[0], "i64")) return 16;
-    return if (pairs.isIntegerPair(context, .{ .aggregate = fields[0] })) 24 else null;
+    return if (pairs.isIntegerPairWithCache(context, .{ .aggregate = fields[0] }, cache)) 24 else null;
 }
 
 fn alignment(alloca: ir.AllocaInst) ?u32 {
@@ -100,13 +101,15 @@ fn legalizeImpl(allocator: std.mem.Allocator, function: ir.Function, context: ?*
     if (!pairs.supportsLayout(context)) return null;
     const dl = target.DataLayout.parse(if (context) |ctx| ctx.target_datalayout orelse "" else "") catch return null;
     inline for (.{ 8, 16, 32 }) |bits| if ((dl.integerAbiAlignmentBits(bits) catch return null) != bits) return null;
+    var names = named_lookup.Cache{ .allocator = allocator, .definitions = if (context) |ctx| ctx.named_types else &.{}, .equality = .decoded };
+    defer names.deinit();
     var slots = std.StringHashMap(u32).init(allocator);
     for (function.blocks.items) |block| for (block.instructions.items) |inst| {
         if (inst.removed or inst.kind != .alloca or inst.result == null) continue;
         const ty = inst.kind.alloca.allocated_ty;
         const scalar = general and ty == .int and ty.int > 8 and ty.int < 64;
         if ((!scalar and ty != .aggregate) or helpers.parseI32ArrayType(ty) != null) continue;
-        const bytes = if (general) (storage.query(context, ty) orelse continue).bytes else size(context, ty, 0) orelse continue;
+        const bytes = if (general) (storage.queryWithCache(context, ty, &names) orelse continue).bytes else sizeWithCache(context, ty, 0, &names) orelse continue;
         // General storage may have private trailing padding. Keep the original
         // extent in slots so memcpy admission never treats that padding as data.
         if (!general and (bytes == 0 or bytes % 4 != 0)) continue;
@@ -129,7 +132,7 @@ fn legalizeImpl(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                     if (slots.get(name)) |bytes| {
                         const carrier_bytes = std.mem.alignForward(u32, @max(bytes, 1), 4);
                         copy.kind.alloca.allocated_ty = .{ .aggregate = try std.fmt.allocPrint(allocator, "[{d} x i32]", .{carrier_bytes / 4}) };
-                        const natural = if (general) storage.query(context, alloca.allocated_ty).?.alignment else 8;
+                        const natural = if (general) storage.queryWithCache(context, alloca.allocated_ty, &names).?.alignment else 8;
                         copy.kind.alloca.attrs = try std.fmt.allocPrint(allocator, "align {d}", .{@max(alignment(alloca).?, natural)});
                     }
                 },
