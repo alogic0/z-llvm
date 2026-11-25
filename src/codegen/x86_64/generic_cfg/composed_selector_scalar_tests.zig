@@ -25,6 +25,42 @@ const SpillSlotAssignment = stage2_planning.SpillSlotAssignment;
 const allocateSelectorIntervals = stage2_planning.allocateSelectorIntervals;
 const stage2SpillReservedBytes = stage2_planning.stage2SpillReservedBytes;
 
+test "generic cfg selector observes expiry only when requested at this position" {
+    var machine = MachineFunction.init("expiry-observation", .{ .int = 64 });
+    defer machine.deinit(std.testing.allocator);
+    var plan = SelectorAllocationPlan.init(std.testing.allocator);
+    defer plan.deinit();
+    var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer selector.deinit();
+
+    selector.current_position = 5;
+    selector.allocation_plan = &plan;
+    try selector_state.bindValueLoc(&selector, "old", .rax);
+    try selector_state.bindValueLoc(&selector, "unknown", .eax);
+    try plan.interval_ends.put("old", 4);
+    // A manual selector can observe expiry even with register reuse disabled.
+    try selector_state.expireExpiredBindings(&selector);
+    try std.testing.expect(selector.expired_binding_this_position);
+    selector.observe_disabled_binding_expiry = false;
+    try selector_state.expireExpiredBindings(&selector);
+    try std.testing.expect(!selector.expired_binding_this_position);
+
+    selector.enable_expired_plan_register_reuse = true;
+    for ([_]usize{ 5, 4, 3, 6 }, [_]bool{ true, false, false, true }) |position, expected| {
+        selector.current_position = position;
+        try selector_state.expireExpiredBindings(&selector);
+        try std.testing.expectEqual(expected, selector.expired_binding_this_position);
+    }
+    // With only unknown ends, and again without a plan, discard a stale result.
+    try std.testing.expect(plan.interval_ends.remove("old"));
+    try selector_state.expireExpiredBindings(&selector);
+    try std.testing.expect(!selector.expired_binding_this_position);
+    selector.expired_binding_this_position = true;
+    selector.allocation_plan = null;
+    try selector_state.expireExpiredBindings(&selector);
+    try std.testing.expect(!selector.expired_binding_this_position);
+}
+
 test "composed remainder restores simultaneous-input preservation on spill failure" {
     var machine = MachineFunction.init("remainder-input-guard", .{ .int = 32 });
     defer machine.deinit(std.testing.allocator);

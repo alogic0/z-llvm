@@ -55,6 +55,8 @@ pub const ComposedBlockSelector = struct {
     current_position: usize = 1,
     expired_binding_this_position: bool = false,
     enable_expired_plan_register_reuse: bool = false,
+    // Standalone selectors may inspect the expiry flag even when reuse is off.
+    observe_disabled_binding_expiry: bool = true,
     preserve_current_position_values: bool = false,
     spill_slots: std.StringHashMap(SpillSlotAssignment),
     // Insertion order is the rollback journal. Assignments are immutable once

@@ -178,6 +178,11 @@ test "accumulator transaction lifecycle rejects invalid and stale-upper-bit oper
 }
 
 test "accumulator transaction rollback restores instructions bindings bits spills vregs and EFLAGS" {
+    try checkAccumulatorRollback(false);
+    try checkAccumulatorRollback(true);
+}
+
+fn checkAccumulatorRollback(tracked: bool) !void {
     var machine = MachineFunction.init("transaction-rollback", .{ .int = 32 });
     defer machine.deinit(std.testing.allocator);
     var plan = SelectorAllocationPlan.init(std.testing.allocator);
@@ -186,6 +191,10 @@ test "accumulator transaction rollback restores instructions bindings bits spill
 
     var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
     defer selector.deinit();
+    if (tracked) {
+        selector.value_snapshot = .ready;
+        state.beginPhysicalBindingFacts(&selector);
+    }
     selector.allocation_plan = &plan;
     selector.current_position = 1;
     selector.stack_frame_bytes = 24;

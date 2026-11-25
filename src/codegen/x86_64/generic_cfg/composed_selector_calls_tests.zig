@@ -28,6 +28,92 @@ const SpillSlotAssignment = stage2_planning.SpillSlotAssignment;
 const allocateSelectorIntervals = stage2_planning.allocateSelectorIntervals;
 const stage2SpillReservedBytes = stage2_planning.stage2SpillReservedBytes;
 
+test "generic cfg selector caller spills live accumulator aliases to their preferred home" {
+    for ([_]bool{ false, true }) |tracked| {
+        for ([_]bool{ false, true }) |wide| {
+            var machine = MachineFunction.init("caller-aliases", .void);
+            defer machine.deinit(std.testing.allocator);
+            var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+            defer selector.deinit();
+            if (tracked) selector_state.beginPhysicalBindingFacts(&selector);
+            selector.stack_frame_bytes = 64;
+            selector.current_position = 2;
+            var plan = SelectorAllocationPlan.init(std.testing.allocator);
+            defer plan.deinit();
+            const names = [_][]const u8{ "first", "second", "third", "dead" };
+            for (names, 0..) |name, i| {
+                try selector_state.bindValueLoc(&selector, name, if (wide and i != 0) .rax else .eax);
+                try plan.interval_ends.put(name, if (i == 3) 1 else 2);
+            }
+            // An absent plan and empty dependencies make every alias ineligible.
+            try std.testing.expect((try selector_state.spillLiveCallerClobbersForCall(&selector)) == null);
+            try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+
+            selector.allocation_plan = &plan;
+            var winner: ?[]const u8 = null;
+            var it = selector.values.iterator();
+            while (it.next()) |entry| {
+                if (std.mem.eql(u8, entry.key_ptr.*, "dead")) continue;
+                if (winner == null or entry.value_ptr.loc == .rax) winner = entry.key_ptr.*;
+            }
+            try std.testing.expect((try selector_state.spillLiveCallerClobbersForCall(&selector)) == null);
+            try std.testing.expect(selector.spill_slots.contains(winner.?));
+            try std.testing.expectEqual(@as(usize, 1), selector.spill_slots.count());
+            const spill: x86_64_machine.Instruction = if (wide) .{ .spill_rax_rsp = .slot0 } else .{ .spill_eax_rsp = .slot0 };
+            try std.testing.expectEqualSlices(x86_64_machine.Instruction, &.{spill}, machine.instructions.items);
+            for (names[0..3]) |name| try std.testing.expectEqual(ValueLoc{ .spill64 = .slot0 }, selector_state.valueLoc(&selector, name).?);
+            const dead_loc: ValueLoc = if (wide) .rax else .eax;
+            try std.testing.expectEqual(dead_loc, selector_state.valueLoc(&selector, "dead").?);
+        }
+    }
+}
+
+test "generic cfg selector caller with empty accumulator still spills pairs scalars and XMM in order" {
+    var machine = MachineFunction.init("caller-spill-order", .void);
+    defer machine.deinit(std.testing.allocator);
+    var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer selector.deinit();
+    selector_state.beginPhysicalBindingFacts(&selector);
+    var plan = SelectorAllocationPlan.init(std.testing.allocator);
+    defer plan.deinit();
+    selector.allocation_plan = &plan;
+    selector.stack_frame_bytes = 128;
+    try selector_state.bindValueLoc(&selector, "pair", .{ .scratch128 = .{ .lo = .rdi, .hi = .rsi } });
+    try selector_state.bindValueLoc(&selector, "scalar", .{ .arg64 = .rdx });
+    try selector_state.bindValueLoc(&selector, "fp", .{ .xmm = .{ .reg = .xmm2, .bits = 64 } });
+    try std.testing.expect(selector.physical_binding_facts.accumulatorEmpty());
+    try std.testing.expect((try selector_state.spillLiveCallerClobbersForCall(&selector)) == null);
+    try std.testing.expectEqualSlices(x86_64_machine.Instruction, &.{
+        .{ .spill_arg64_rsp = .{ .reg = .rdi, .frame_index = .slot0 } },
+        .{ .spill_arg64_rsp = .{ .reg = .rsi, .frame_index = .slot2 } },
+        .{ .spill_arg64_rsp = .{ .reg = .rdx, .frame_index = .slot4 } },
+        .{ .spill_xmm64_rsp = .{ .reg = .xmm2, .frame_index = .slot6 } },
+    }, machine.instructions.items);
+}
+
+test "generic cfg selector caller validates populated dependencies with an empty accumulator" {
+    var machine = MachineFunction.init("caller-dependencies", .void);
+    defer machine.deinit(std.testing.allocator);
+    var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer selector.deinit();
+    selector_state.beginPhysicalBindingFacts(&selector);
+    try selector_state.bindValueLoc(&selector, "index", .{ .spill64 = .slot0 });
+    try selector_state.bindValueLoc(&selector, "address", .{ .stack_i32_ptr = .{
+        .disp = 4,
+        .index = .{ .reg = .r8, .name = "index" },
+    } });
+    try std.testing.expect(selector.physical_binding_facts.accumulatorEmpty());
+    try std.testing.expectError(error.AddressDependencyMissingPlan, selector_state.spillLiveCallerClobbersForCall(&selector));
+    var plan = SelectorAllocationPlan.init(std.testing.allocator);
+    defer plan.deinit();
+    selector.allocation_plan = &plan;
+    try plan.interval_ends.put("index", 1);
+    try std.testing.expectError(error.AddressDependencyMissingOwnerPlanEntry, selector_state.spillLiveCallerClobbersForCall(&selector));
+    try plan.interval_ends.put("address", 4);
+    try std.testing.expect((try selector_state.spillLiveCallerClobbersForCall(&selector)) == null);
+    try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+}
+
 fn appendInlineMemcpyArgs(
     call: *ir.CallInst,
     destination: ir.Value,

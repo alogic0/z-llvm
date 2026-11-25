@@ -51,6 +51,11 @@ test "generic cfg selector snapshot workspace preserves nested snapshots and reu
 const ValueTransaction = @import("composed_selector_value_use_transaction.zig").ValueUseTransaction;
 
 test "generic cfg selector deferred snapshot preserves colliding bucket order across rollback" {
+    try checkSnapshotCollisionOrder(ValueTransaction);
+    try checkSnapshotCollisionOrder(selector_state.AccumulatorDefinitionTransaction);
+}
+
+fn checkSnapshotCollisionOrder(comptime Transaction: type) !void {
     var machine = MachineFunction.init("snapshot-order", .{ .int = 64 });
     defer machine.deinit(std.testing.allocator);
     var eager = ComposedBlockSelector.init(std.testing.allocator, &machine);
@@ -77,7 +82,7 @@ test "generic cfg selector deferred snapshot preserves colliding bucket order ac
     for ([_]*ComposedBlockSelector{ &eager, &tracked }) |sel| {
         for (names[0..3]) |name| try selector_state.bindValueLoc(sel, name, .rax);
         try std.testing.expect(selector_state.removeValueBinding(sel, names[0]));
-        var tx = try ValueTransaction.begin(sel);
+        var tx = try Transaction.begin(sel);
         defer tx.deinit();
         try selector_state.bindValueLoc(sel, names[3], .eax);
         if (sel == &tracked) try std.testing.expectEqualStrings(names[3], sel.value_snapshot.pending.inserted.?);
@@ -86,8 +91,9 @@ test "generic cfg selector deferred snapshot preserves colliding bucket order ac
         try selector_state.bindValueLoc(sel, names[1], .eax);
         try std.testing.expect(selector_state.removeValueBinding(sel, names[2]));
         try tx.rollback();
-        try std.testing.expectEqual(@as(usize, 2), tx.snapshot.values.len);
-        for (tx.snapshot.values, names[1..3]) |entry, expected| {
+        const restored = if (Transaction == ValueTransaction) tx.snapshot.values else tx.values;
+        try std.testing.expectEqual(@as(usize, 2), restored.len);
+        for (restored, names[1..3]) |entry, expected| {
             try std.testing.expectEqualStrings(expected, entry.name);
             try std.testing.expectEqual(ValueLoc.rax, entry.binding.loc);
         }
@@ -207,6 +213,89 @@ test "generic cfg selector manual value snapshot preserves direct binding writes
     sel.values.getPtr("root").?.loc = .eax;
     try tx.rollback();
     try std.testing.expectEqual(ValueLoc.rax, sel.values.get("root").?.loc);
+}
+
+test "generic cfg selector accumulator commit discards only its own deferred capture" {
+    const Accumulator = selector_state.AccumulatorDefinitionTransaction;
+    inline for (.{ Accumulator, ValueTransaction }) |Inner| {
+        var machine = MachineFunction.init("accumulator-nested", .{ .int = 64 });
+        defer machine.deinit(std.testing.allocator);
+        var sel = ComposedBlockSelector.init(std.testing.allocator, &machine);
+        defer sel.deinit();
+        selector_state.beginPhysicalBindingFacts(&sel);
+        sel.value_snapshot = .ready;
+        try selector_state.bindValueLoc(&sel, "seed", .{ .scratch64 = .r8 });
+        var outer = try Accumulator.begin(&sel);
+        defer outer.deinit();
+        try std.testing.expect(sel.value_snapshot.pending.entries.ptr == outer.values.ptr);
+        try std.testing.expectError(error.AccumulatorCommitWithoutDefinition, outer.commit());
+        try std.testing.expect(sel.value_snapshot.pending.entries.ptr == outer.values.ptr);
+        try std.testing.expect(try outer.prepare(.preserve, .spill_live) == null);
+        try outer.define("result", .fullRax());
+        const before = sel.physical_binding_facts;
+        {
+            var inner = try Inner.begin(&sel);
+            defer inner.deinit();
+            const buffer = if (Inner == Accumulator) inner.values else inner.snapshot.values;
+            try std.testing.expect(sel.value_snapshot.pending.entries.ptr == buffer.ptr);
+            try outer.commit();
+            try std.testing.expect(sel.value_snapshot.pending.entries.ptr == buffer.ptr);
+            try std.testing.expectEqualStrings("result", sel.value_snapshot.pending.inserted.?);
+            try std.testing.expectEqual(ValueLoc.rax, sel.values.get("result").?.loc);
+            try std.testing.expect(sel.accumulator_domain.occupantFor(.rax) != null);
+            // An abandoned active child still restores its own pre-commit state.
+        }
+        try std.testing.expect(!sel.values.contains("result"));
+        try std.testing.expect(sel.accumulator_domain.occupantFor(.rax) == null);
+        try std.testing.expectEqualDeep(before, sel.physical_binding_facts);
+        try std.testing.expect(sel.value_snapshot == .ready);
+        var result = try Accumulator.begin(&sel);
+        defer result.deinit();
+        try std.testing.expect(try result.prepare(.preserve, .spill_live) == null);
+        try result.define("narrow", .zeroExtending(32));
+        try result.commit();
+        try std.testing.expect(sel.value_snapshot == .ready);
+        try std.testing.expectEqual(ValueLoc.eax, sel.values.get("narrow").?.loc);
+        try std.testing.expectEqual(sel.values.get("narrow").?, sel.accumulator_domain.occupantFor(.eax).?.binding);
+    }
+}
+
+test "generic cfg selector deferred accumulator commit restores state on reserve failure" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const alloc = failing.allocator();
+    var machine = MachineFunction.init("accumulator-reserve", .{ .int = 64 });
+    defer machine.deinit(alloc);
+    var sel = ComposedBlockSelector.init(alloc, &machine);
+    defer sel.deinit();
+    selector_state.beginPhysicalBindingFacts(&sel);
+    sel.value_snapshot = .ready;
+    try selector_state.bindValueLoc(&sel, "kept", .{ .scratch64 = .r9 });
+    var storage: [32][8]u8 = undefined;
+    var i: usize = 0;
+    while (sel.values.unmanaged.available != 0) : (i += 1) {
+        const name = try std.fmt.bufPrint(&storage[i], "{d}", .{i});
+        try selector_state.bindValueLoc(&sel, name, .{ .spill64 = .slot0 });
+    }
+    const count = sel.values.count();
+    const next_vreg = sel.next_virtual_reg;
+    const facts = sel.physical_binding_facts;
+    const flags = sel.eflags.snapshot();
+    var tx = try selector_state.AccumulatorDefinitionTransaction.begin(&sel);
+    defer tx.deinit();
+    try std.testing.expect(try tx.prepare(.preserve, .spill_live) == null);
+    try tx.define("failed", .fullRax());
+    try std.testing.expect(sel.value_snapshot == .pending);
+    failing.fail_index = failing.alloc_index;
+    try std.testing.expectError(error.OutOfMemory, tx.commit());
+    try std.testing.expectError(error.AccumulatorTransactionClosed, tx.rollback());
+    try std.testing.expect(sel.value_snapshot == .ready);
+    try std.testing.expectEqual(count, sel.values.count());
+    try std.testing.expect(!sel.values.contains("failed"));
+    try std.testing.expectEqual(next_vreg, sel.next_virtual_reg);
+    try std.testing.expectEqualDeep(facts, sel.physical_binding_facts);
+    try std.testing.expectEqualDeep(flags, sel.eflags.snapshot());
+    try std.testing.expect(sel.accumulator_domain.occupantFor(.rax) == null);
+    try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
 }
 
 fn snapshotWorkspaceAllocationCase(allocator: std.mem.Allocator) !void {

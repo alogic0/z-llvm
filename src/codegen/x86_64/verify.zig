@@ -5,18 +5,24 @@ const sysv_abi = @import("sysv_abi.zig");
 const MachineFunction = machine_ir.MachineFunction;
 
 pub fn verifyFunction(function: MachineFunction) !void {
+    return verifyFunctionWithLabelAllocator(function, std.heap.page_allocator);
+}
+
+fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.mem.Allocator) !void {
     try @import("function_alignment.zig").validate(function.symbol_alignment);
     const tail_depths = try @import("verify_tail_calls.zig").prove(function);
     defer if (tail_depths) |depths| std.heap.page_allocator.free(depths);
     try @import("verify_x87.zig").verify(function);
+    var labels: BranchLabels = .{ .names = .init(allocator) };
+    defer labels.names.deinit();
     for (function.instructions.items) |instruction| switch (instruction) {
         .indirect_jump => |jump| {
             if (jump.targets.len == 0) return error.InvalidBranchTarget;
-            for (jump.targets) |target_name| if (!hasLabel(function, target_name)) return error.InvalidBranchTarget;
+            for (jump.targets) |target_name| if (!labels.contains(function, target_name)) return error.InvalidBranchTarget;
         },
         .linux_syscall => |count| if (count > 6) return error.UnsupportedCodegenInstruction,
         .read_thread_pointer_rax, .linux_clone_trampoline, .register_snapshot_rdi, .cpuid_packed, .xgetbv_eax, .valgrind_client_request => {},
-        .je, .jne, .jo, .jc, .jp, .js, .jae, .jle, .jmp => |target_name| if (!hasLabel(function, target_name)) return error.InvalidBranchTarget,
+        .je, .jne, .jo, .jc, .jp, .js, .jae, .jle, .jmp => |target_name| if (!labels.contains(function, target_name)) return error.InvalidBranchTarget,
         .push_byval_tail_arg_ptr => |copy| try validateByvalTail(copy.offset, copy.len),
         .push_byval_tail_stack_ptr => |copy| try validateByvalTail(copy.offset, copy.len),
         .label,
@@ -887,6 +893,35 @@ fn recordXmmDefinitions(instruction: machine_ir.Instruction, defined_bits: *[8]u
     }
 }
 
+const BranchLabels = struct {
+    names: std.StringHashMap(void),
+    mode: enum { first_query, build, indexed, scan } = .first_query,
+
+    fn contains(labels: *BranchLabels, function: MachineFunction, name: []const u8) bool {
+        switch (labels.mode) {
+            .first_query => {
+                // An isolated branch or a short body needs no membership table.
+                labels.mode = if (function.instructions.items.len < 32) .scan else .build;
+            },
+            .build => {
+                for (function.instructions.items) |inst| {
+                    if (inst != .label) continue;
+                    labels.names.put(inst.label, {}) catch {
+                        labels.names.clearAndFree();
+                        labels.mode = .scan;
+                        return hasLabel(function, name);
+                    };
+                }
+                labels.mode = .indexed;
+                return labels.names.contains(name);
+            },
+            .indexed => return labels.names.contains(name),
+            .scan => {},
+        }
+        return hasLabel(function, name);
+    }
+};
+
 fn hasLabel(function: MachineFunction, name: []const u8) bool {
     for (function.instructions.items) |instruction| switch (instruction) {
         .read_thread_pointer_rax, .linux_clone_trampoline, .linux_syscall, .register_snapshot_rdi, .cpuid_packed, .xgetbv_eax, .valgrind_client_request, .indirect_jump => {},
@@ -1367,4 +1402,85 @@ fn validateByvalTail(offset: u8, len: u8) !void {
         else => return error.UnsupportedSretByvalAbi,
     }
     if (@as(u16, offset) + @as(u16, len) > 256) return error.UnsupportedCodegenAbi;
+}
+
+test "branch label index uses bytewise membership and preserves verifier order" {
+    const a = std.testing.allocator;
+    var function = MachineFunction.init("membership", .void);
+    defer function.deinit(a);
+    const separate = try a.dupe(u8, "end");
+    defer a.free(separate);
+    try function.instructions.appendSlice(a, &.{
+        .{ .label = "start" },
+        .{ .je = separate },
+        .{ .indirect_jump = .{ .reg = .rdi, .targets = &.{ "start", separate } } },
+        .{ .jmp = "start" },
+        .{ .label = "end" },
+        .{ .label = "end" },
+    });
+    for (0..32) |_| try function.instructions.append(a, .ret);
+    try verifyFunctionWithLabelAllocator(function, a);
+
+    function.instructions.items[2].indirect_jump.targets = &.{ "start", "END" };
+    function.instructions.items[3] = .{ .linux_syscall = 7 };
+    try std.testing.expectError(error.InvalidBranchTarget, verifyFunctionWithLabelAllocator(function, a));
+    function.instructions.items[2].indirect_jump.targets = &.{"end"};
+    function.instructions.items[4] = .{ .jmp = "missing" };
+    try std.testing.expectError(error.UnsupportedCodegenInstruction, verifyFunctionWithLabelAllocator(function, a));
+    function.instructions.items[2].indirect_jump.targets = &.{};
+    try std.testing.expectError(error.InvalidBranchTarget, verifyFunctionWithLabelAllocator(function, a));
+
+    function.symbol_alignment = 3;
+    try std.testing.expectError(error.UnsupportedFunctionAlignment, verifyFunctionWithLabelAllocator(function, a));
+    function.symbol_alignment = 1;
+    function.instructions.items[0] = .sub_rsp_8;
+    function.instructions.items[1] = .{ .direct_jump = "external" };
+    try std.testing.expectError(error.UnbalancedStackFrame, verifyFunctionWithLabelAllocator(function, a));
+    function.instructions.items[0] = .{ .linux_syscall = 7 };
+    function.instructions.items[1] = .x87_sqrt_st0;
+    try std.testing.expectError(error.X87StackUnderflow, verifyFunctionWithLabelAllocator(function, a));
+    function.instructions.items[4] = .{ .label = "end" };
+    try std.testing.expectError(error.InvalidBranchTarget, verifyFunctionWithLabelAllocator(function, a));
+}
+
+test "branch label index falls back on failed initial and later allocations" {
+    const a = std.testing.allocator;
+    var function = MachineFunction.init("label-allocation", .void);
+    defer function.deinit(a);
+    var storage: [40][8]u8 = undefined;
+    try function.instructions.appendSlice(a, &.{ .{ .je = "L0" }, .{ .jmp = "L39" } });
+    for (&storage, 0..) |*buf, i| {
+        const name = try std.fmt.bufPrint(buf, "L{d}", .{i});
+        try function.instructions.append(a, .{ .label = name });
+    }
+    try function.instructions.append(a, .{ .jmp = "L38" });
+    const last = &function.instructions.items[function.instructions.items.len - 1];
+    for ([_]usize{ 0, 1 }) |fail_at| {
+        for ([_]bool{ true, false }) |valid| {
+            var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_at });
+            last.* = .{ .jmp = if (valid) "L38" else "absent" };
+            if (valid) {
+                try verifyFunctionWithLabelAllocator(function, failing.allocator());
+            } else {
+                try std.testing.expectError(error.InvalidBranchTarget, verifyFunctionWithLabelAllocator(function, failing.allocator()));
+            }
+            try std.testing.expect(failing.has_induced_failure);
+            try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        }
+    }
+}
+
+test "branch label index avoids allocation on short branchless and single-query inputs" {
+    const a = std.testing.allocator;
+    var function = MachineFunction.init("short-labels", .void);
+    defer function.deinit(a);
+    var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+    try function.instructions.appendSlice(a, &.{ .{ .label = "target" }, .{ .je = "target" }, .{ .jmp = "target" } });
+    try verifyFunctionWithLabelAllocator(function, failing.allocator());
+    function.instructions.items.len = 1;
+    for (0..32) |_| try function.instructions.append(a, .ret);
+    try verifyFunctionWithLabelAllocator(function, failing.allocator());
+    try function.instructions.append(a, .{ .jmp = "target" });
+    try verifyFunctionWithLabelAllocator(function, failing.allocator());
+    try std.testing.expect(!failing.has_induced_failure);
 }

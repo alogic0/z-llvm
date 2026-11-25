@@ -205,8 +205,8 @@ test "composed selector source guard freezes call-local accumulator alias preser
     try validateAddressDependencyStateAuthority(accepted);
     inline for (.{
         .{
-            "if (!try valueIsLiveAtOrAfterCurrent(selector, entry.key_ptr.*)) continue;\n        try accumulator_aliases.append",
-            "if (!try valueIsLiveAfterCurrent(selector, entry.key_ptr.*)) continue;\n        try accumulator_aliases.append",
+            "if (!try valueIsLiveAtOrAfterCurrent(selector, entry.key_ptr.*)) continue;\n            try accumulator_aliases.append",
+            "if (!try valueIsLiveAfterCurrent(selector, entry.key_ptr.*)) continue;\n            try accumulator_aliases.append",
         },
         .{ "try bindValueLoc(selector, alias.name, preserved_home);", "try spillValue(selector, alias.name);" },
         .{ "liveAccumulatorName(selector)", "liveAccumulatorNameAfterCurrent(selector)" },

@@ -146,6 +146,7 @@ pub fn tryLowerComposedCfgObserved(
     composed.address_dependencies = dependency_domain.*;
     composed.next_spill_slot = allocation_plan.spill_slots;
     composed.enable_expired_plan_register_reuse = canUseExpiredPlanRegisterReuse(function);
+    composed.observe_disabled_binding_expiry = false;
     defer composed.deinit();
     defer dependency_domain.* = composed.address_dependencies;
 
@@ -685,6 +686,7 @@ pub fn tryLowerComposedBlockObserved(
     composed.allocation_plan = &allocation_plan;
     composed.address_dependencies = dependency_domain.*;
     composed.enable_expired_plan_register_reuse = canUseExpiredPlanRegisterReuse(function);
+    composed.observe_disabled_binding_expiry = false;
     defer composed.deinit();
     defer dependency_domain.* = composed.address_dependencies;
 

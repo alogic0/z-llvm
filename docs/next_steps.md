@@ -1,10 +1,10 @@
 # Next steps
 
-**Select.body selection costs.** Value-use transactions now defer copying
-unchanged bindings through one insertion. On the saved function this reduced
-whole selection by a further 27.79% after the scratch-register and named-type
-changes. Machine instructions, ELF bytes and retry decisions matched in both
-run orders. [Paired measurements](evidence/select_body_selection_costs_20261125.md)
+**Select.body selection costs.** Six further x86_64 selector, legalizer and
+verifier changes passed paired whole-function comparisons. The latest candidate
+selected the saved function in 12.690 and 12.523 seconds. Emitted instructions,
+ELF bytes and all eight retry outcomes matched. The read-only offset index
+used about 25 MiB more peak memory. [Per-change timings and memory](evidence/select_body_selection_costs_20261125.md)
 
 **Select.body register conflicts.** The x86_64 selector now uses its existing
 scalar and pair counts to skip searches of provably empty registers. On the

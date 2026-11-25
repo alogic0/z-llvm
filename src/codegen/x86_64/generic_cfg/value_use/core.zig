@@ -164,7 +164,7 @@ const CoreSnapshot = struct {
         const phi_destinations = try selector.allocator.alloc(PhiDestinationEntry, selector.phi_destinations.count());
         errdefer selector.allocator.free(phi_destinations);
 
-        selector_state.captureValueUseBindings(selector, values);
+        selector_state.captureValueBindings(selector, values);
         var phi_index: usize = 0;
         var phi_it = selector.phi_destinations.iterator();
         while (phi_it.next()) |entry| : (phi_index += 1) {
@@ -486,12 +486,7 @@ fn core_commit(comptime Authority: type, transaction: anytype) !void {
     }
     if (transaction.call_action != null and !transaction.call_action_executed)
         return error.ValueUseCallActionNotExecuted;
-    // Nested begins materialize the outer snapshot. Committing that outer
-    // transaction must leave any pending inner snapshot intact.
-    const selector = transaction.selector;
-    if (transaction.snapshot.values.len != 0 and selector.value_snapshot == .pending and
-        selector.value_snapshot.pending.entries.ptr == transaction.snapshot.values.ptr)
-        selector.value_snapshot = .ready;
+    selector_state.discardValueSnapshot(transaction.selector, transaction.snapshot.values);
     transaction.request_phase = .committed;
     transaction.lifecycle = .committed;
 }

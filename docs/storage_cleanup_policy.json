@@ -7,7 +7,7 @@
   "cache_evidence": "closed_producer",
   "current_manifests": [
     "local-state/validations/compiler-selection-completion-20261108/batch-30/maintained-artifacts-inputs-results-20261114.sha256",
-    "local-state/validations/frozen-contracts-v7-20261121/batch-01/transition-01/frozen-contracts-v7.sha256",
+    "local-state/validations/frozen-contracts-v8-20261125/batch-01/transition-01/frozen-contracts-v8.sha256",
     "local-state/validations/compiler-selection-completion-20261108/batch-05/scratch.sha256",
     "local-state/validations/compiler-selection-completion-20261108/batch-12/air-pins-v12.sha256",
     "local-state/validations/compiler-object-completion-20261111/batch-01/pinned-upstream-providers-v7.sha256",
@@ -31,6 +31,10 @@
     }
   ],
   "retired_manifests": [
+    {
+      "path": "local-state/validations/frozen-contracts-v7-20261121/batch-01/transition-01/frozen-contracts-v7.sha256",
+      "sha256": "da50e866555a5f12ff96699fe102f8eb691f40d6d85434a63046f4147d5bf2bd"
+    },
     {
       "path": "local-state/validations/compiler-generalization/batch-01/stage-04/guard-bindings/frozen-contracts-v6.sha256",
       "sha256": "e0fe77e68228dc7e27fa42b8018465dd8d420141fc2457d7a63f79ff35bfcc14"

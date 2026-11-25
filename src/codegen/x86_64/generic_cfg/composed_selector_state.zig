@@ -615,7 +615,7 @@ fn copyValueSnapshot(
     std.debug.assert(i == entries.len);
 }
 
-pub fn captureValueUseBindings(selector: *ComposedBlockSelector, entries: []selector_types.ValueSnapshotEntry) void {
+pub fn captureValueBindings(selector: *ComposedBlockSelector, entries: []selector_types.ValueSnapshotEntry) void {
     std.debug.assert(selector.value_snapshot != .pending);
     if (entries.len == 0) return;
     if (selector.value_snapshot == .untracked) {
@@ -632,6 +632,12 @@ pub fn materializeValueSnapshot(selector: *ComposedBlockSelector) void {
     // its original bucket. Skipping the new entry reproduces capture order.
     copyValueSnapshot(selector, pending.entries, pending.inserted);
     selector.value_snapshot = .ready;
+}
+
+pub fn discardValueSnapshot(selector: *ComposedBlockSelector, entries: []selector_types.ValueSnapshotEntry) void {
+    // A nested begin can leave a different transaction's buffer pending.
+    if (entries.len != 0 and selector.value_snapshot == .pending and selector.value_snapshot.pending.entries.ptr == entries.ptr)
+        selector.value_snapshot = .ready;
 }
 
 /// Standalone O1 authority. Its public lifecycle and snapshot semantics remain
@@ -661,7 +667,7 @@ pub const AccumulatorDefinitionTransaction = struct {
         const spill_slots = try captureSpillSlots(selector);
         errdefer spill_slots.deinit(selector.allocator);
 
-        copyValueSnapshot(selector, values, null);
+        captureValueBindings(selector, values);
         return .{
             .selector = selector,
             .instruction_len = selector.machine.instructions.items.len,
@@ -755,6 +761,7 @@ pub const AccumulatorDefinitionTransaction = struct {
         try transaction.session.requireDefinition();
         errdefer transaction.restore(.rolled_back);
         try transaction.session.finalizeValidated();
+        discardValueSnapshot(transaction.selector, transaction.values);
         transaction.lifecycle = .committed;
     }
 
@@ -961,8 +968,14 @@ fn putValueBinding(
     name: []const u8,
     binding: ValueBinding,
 ) !void {
-    var next_dependencies = selector.address_dependencies;
-    try updateAddressDependenciesForBinding(&next_dependencies, name, binding.loc);
+    // Only an indexed stack pointer can add an owner to an empty domain.
+    const update_dependencies = selector.address_dependencies.count() != 0 or
+        (binding.loc == .stack_i32_ptr and binding.loc.stack_i32_ptr.index != null);
+    var next_dependencies: AddressDependencyDomain = undefined;
+    if (update_dependencies) {
+        next_dependencies = selector.address_dependencies;
+        try updateAddressDependenciesForBinding(&next_dependencies, name, binding.loc);
+    }
     // Even replacement reserves one unused slot and can rehash.
     if (selector.value_snapshot == .pending and
         (selector.values.unmanaged.available == 0 or selector.value_snapshot.pending.inserted != null))
@@ -973,17 +986,21 @@ fn putValueBinding(
     selector.values.putAssumeCapacity(name, binding);
     if (selector.value_snapshot == .pending) selector.value_snapshot.pending.inserted = name;
     selector.physical_binding_facts.change(before, binding.loc);
-    selector.address_dependencies = next_dependencies;
+    if (update_dependencies) selector.address_dependencies = next_dependencies;
 }
 
 pub fn removeValueBinding(selector: *ComposedBlockSelector, name: []const u8) bool {
-    var next_dependencies = selector.address_dependencies;
-    next_dependencies.removeOwner(name);
+    const has_dependencies = selector.address_dependencies.count() != 0;
+    var next_dependencies: AddressDependencyDomain = undefined;
+    if (has_dependencies) {
+        next_dependencies = selector.address_dependencies;
+        next_dependencies.removeOwner(name);
+    }
     const before = if (selector.values.get(name)) |old| old.loc else null;
     if (before != null) materializeValueSnapshot(selector);
     const removed = selector.values.remove(name);
     if (removed) selector.physical_binding_facts.change(before, null);
-    selector.address_dependencies = next_dependencies;
+    if (has_dependencies) selector.address_dependencies = next_dependencies;
     return removed;
 }
 
@@ -1189,6 +1206,7 @@ pub fn regConflictStatus(selector: *const ComposedBlockSelector, reg: ArgReg) ?b
 
 pub fn expireExpiredBindings(selector: *ComposedBlockSelector) !void {
     selector.expired_binding_this_position = false;
+    if (!selector.enable_expired_plan_register_reuse and !selector.observe_disabled_binding_expiry) return;
     const plan = selector.allocation_plan orelse return;
 
     var it = selector.values.iterator();
@@ -2836,19 +2854,21 @@ pub fn spillLiveCallerClobbersForCall(selector: *ComposedBlockSelector) !?Diagno
     var accumulator_aliases: std.ArrayList(AccumulatorAlias) = .empty;
     defer accumulator_aliases.deinit(selector.allocator);
     var preserve_name: ?[]const u8 = null;
-    var values = selector.values.iterator();
-    while (values.next()) |entry| {
-        const loc = entry.value_ptr.loc;
-        switch (loc) {
-            .eax, .rax => {},
-            else => continue,
+    if (!selector.physical_binding_facts.accumulatorEmpty()) {
+        var values = selector.values.iterator();
+        while (values.next()) |entry| {
+            const loc = entry.value_ptr.loc;
+            switch (loc) {
+                .eax, .rax => {},
+                else => continue,
+            }
+            if (!try valueIsLiveAtOrAfterCurrent(selector, entry.key_ptr.*)) continue;
+            try accumulator_aliases.append(selector.allocator, .{
+                .name = entry.key_ptr.*,
+                .loc = loc,
+            });
+            if (preserve_name == null or loc == .rax) preserve_name = entry.key_ptr.*;
         }
-        if (!try valueIsLiveAtOrAfterCurrent(selector, entry.key_ptr.*)) continue;
-        try accumulator_aliases.append(selector.allocator, .{
-            .name = entry.key_ptr.*,
-            .loc = loc,
-        });
-        if (preserve_name == null or loc == .rax) preserve_name = entry.key_ptr.*;
     }
     if (preserve_name) |name| {
         if (try spillValue(selector, name)) |diagnostic| return diagnostic;

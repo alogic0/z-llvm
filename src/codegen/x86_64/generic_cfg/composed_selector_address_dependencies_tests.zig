@@ -488,3 +488,105 @@ test "generic cfg selector malformed dependency plans propagate through preserva
         selector_state.liveAccumulatorNameExcept(&selector, "ignored"),
     );
 }
+
+test "generic cfg selector dependency publication preserves binding facts and deferred rollback" {
+    var machine = MachineFunction.init("dependency-publication", .{ .int = 64 });
+    defer machine.deinit(std.testing.allocator);
+    var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer selector.deinit();
+    selector_state.beginPhysicalBindingFacts(&selector);
+    selector.value_snapshot = .ready;
+    try selector_state.bindValueLoc(&selector, "saved", .rax);
+    try selector.values.ensureUnusedCapacity(2);
+    const facts = selector.physical_binding_facts;
+    const ValueTransaction = @import("composed_selector_value_use_transaction.zig").ValueUseTransaction;
+    var transaction = try ValueTransaction.begin(&selector);
+    defer transaction.deinit();
+
+    try selector_state.bindValueLoc(&selector, "pointer", .{ .stack_i32_ptr = .{ .disp = 4 } });
+    try std.testing.expect(selector.value_snapshot == .pending);
+    try std.testing.expectEqual(@as(usize, 0), selector.address_dependencies.count());
+    try selector_state.bindValueLoc(&selector, "pointer", .{ .stack_i32_ptr = .{
+        .disp = 4,
+        .index = .{ .reg = .r8, .name = "index", .addend_name = "addend" },
+    } });
+    try std.testing.expect(selector.value_snapshot == .ready);
+    const owner = selector.address_dependencies.ownerNamed("pointer").?;
+    try std.testing.expectEqual(@as(usize, 2), owner.dependencySlice().len);
+    try std.testing.expectEqualStrings("index", owner.dependencySlice()[0].name);
+    try std.testing.expectEqualStrings("addend", owner.dependencySlice()[1].name);
+    try selector_state.bindValueLoc(&selector, "pointer", .{ .scratch64 = .r9 });
+    try std.testing.expectEqual(@as(usize, 0), selector.address_dependencies.count());
+    try std.testing.expect(!selector.physical_binding_facts.scalarEmpty(.r9));
+    try std.testing.expect(selector_state.removeValueBinding(&selector, "saved"));
+    try std.testing.expect(selector.physical_binding_facts.accumulatorEmpty());
+    try transaction.rollback();
+    try std.testing.expect(selector.values.get("saved").?.loc == .rax);
+    try std.testing.expect(!selector.values.contains("pointer"));
+    try std.testing.expectEqualDeep(facts, selector.physical_binding_facts);
+    try std.testing.expectEqual(@as(usize, 0), selector.address_dependencies.count());
+}
+
+test "generic cfg selector dependency removal accepts a borrowed orphan owner" {
+    var machine = MachineFunction.init("dependency-orphan", .{ .int = 64 });
+    defer machine.deinit(std.testing.allocator);
+    var selector = ComposedBlockSelector.init(std.testing.allocator, &machine);
+    defer selector.deinit();
+    for ([_][]const u8{ "first", "orphan", "last" }) |name| {
+        try selector.address_dependencies.replaceAddress(name, &.{
+            .{ .name = "index", .identity_type = .integer, .role = .index },
+        });
+    }
+    const borrowed = selector.address_dependencies.ownerAt(1).?.name;
+    try std.testing.expect(!selector_state.removeValueBinding(&selector, borrowed));
+    try std.testing.expectEqual(@as(usize, 2), selector.address_dependencies.count());
+    try std.testing.expectEqualStrings("first", selector.address_dependencies.ownerAt(0).?.name);
+    try std.testing.expectEqualStrings("last", selector.address_dependencies.ownerAt(1).?.name);
+    try selector.address_dependencies.validate();
+}
+
+test "generic cfg selector dependency validation precedes snapshot materialization and fallible reserve" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const allocator = failing.allocator();
+    var machine = MachineFunction.init("dependency-reserve", .{ .int = 64 });
+    defer machine.deinit(allocator);
+    var selector = ComposedBlockSelector.init(allocator, &machine);
+    defer selector.deinit();
+    selector_state.beginPhysicalBindingFacts(&selector);
+    selector.value_snapshot = .ready;
+    try selector_state.bindValueLoc(&selector, "root", .rax);
+    try selector_state.bindValueLoc(&selector, "kept", .{ .stack_i32_ptr = .{
+        .disp = 8,
+        .index = .{ .reg = .r9, .name = "index" },
+    } });
+    var keys: [32][8]u8 = undefined;
+    var i: usize = 0;
+    while (selector.values.unmanaged.available != 0) : (i += 1) {
+        const name = try std.fmt.bufPrint(&keys[i], "{d}", .{i});
+        try selector_state.bindValueLoc(&selector, name, .{ .spill64 = .slot0 });
+    }
+
+    const domain = selector.address_dependencies;
+    const facts = selector.physical_binding_facts;
+    const count = selector.values.count();
+    var tx = try selector_state.AccumulatorDefinitionTransaction.begin(&selector);
+    defer tx.deinit();
+    failing.fail_index = failing.alloc_index;
+    try std.testing.expectError(error.AddressDependencyCycle, selector_state.bindValueLoc(&selector, "root", .{ .stack_i32_ptr = .{
+        .disp = 4,
+        .index = .{ .reg = .r8, .name = "root" },
+    } }));
+    try std.testing.expect(selector.value_snapshot == .pending);
+    try std.testing.expectError(error.OutOfMemory, selector_state.bindValueLoc(&selector, "root", .{ .stack_i32_ptr = .{
+        .disp = 4,
+        .index = .{ .reg = .r8, .name = "index", .addend_name = "addend" },
+    } }));
+    try std.testing.expect(selector.value_snapshot == .ready);
+    try std.testing.expectEqual(count, selector.values.count());
+    try std.testing.expect(selector.values.get("root").?.loc == .rax);
+    try std.testing.expect(selector.address_dependencies.eql(&domain));
+    try std.testing.expectEqualDeep(facts, selector.physical_binding_facts);
+    failing.fail_index = std.math.maxInt(usize);
+    try tx.rollback();
+    try std.testing.expect(selector.address_dependencies.eql(&domain));
+}
