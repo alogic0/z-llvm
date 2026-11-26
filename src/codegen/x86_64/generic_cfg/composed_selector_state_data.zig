@@ -76,7 +76,7 @@ pub const ComposedBlockSelector = struct {
             entries: []selector_types.ValueSnapshotEntry,
             inserted: ?[]const u8 = null,
             // The last reserved entry holds the original binding from this key slot.
-            removed_key_slot: ?usize = null,
+            original_key_slot: ?usize = null,
         },
     } = .untracked,
     physical_binding_facts: selector_types.PhysicalBindingFacts = .{},

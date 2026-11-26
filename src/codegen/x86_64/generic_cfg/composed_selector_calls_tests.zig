@@ -28,6 +28,98 @@ const SpillSlotAssignment = stage2_planning.SpillSlotAssignment;
 const allocateSelectorIntervals = stage2_planning.allocateSelectorIntervals;
 const stage2SpillReservedBytes = stage2_planning.stage2SpillReservedBytes;
 
+test "caller sole accumulator keeps the canonical key and fallible append after rollback" {
+    inline for (.{ ValueUseTransaction, selector_state.AccumulatorDefinitionTransaction }) |Transaction| {
+        for ([_]ValueLoc{ .eax, .rax }) |loc| {
+            var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+            const a = failing.allocator();
+            var machine = MachineFunction.init("caller-restore", .void);
+            defer machine.deinit(a);
+            var sel = ComposedBlockSelector.init(a, &machine);
+            defer sel.deinit();
+            selector_state.beginPhysicalBindingFacts(&sel);
+            sel.value_snapshot = .ready;
+            sel.current_position = 3;
+            sel.stack_frame_bytes = 64;
+            var plan = SelectorAllocationPlan.init(a);
+            defer plan.deinit();
+            sel.allocation_plan = &plan;
+            var key = "original".*;
+            var equal_key = key;
+            try selector_state.bindValueLoc(&sel, &key, .eax);
+            try selector_state.bindValueLoc(&sel, &equal_key, loc);
+            try plan.interval_ends.put(&key, sel.current_position - 1);
+
+            var tx = try Transaction.begin(&sel);
+            defer tx.deinit();
+            try selector_state.bindValueLoc(&sel, &key, .{ .spill64 = .slot4 });
+            try selector_state.bindValueLoc(&sel, "transient", .rax);
+            try tx.rollback();
+            try std.testing.expect(sel.last_accumulator_name.?.ptr == key[0..].ptr);
+            try std.testing.expect((try selector_state.spillLiveCallerClobbersForCall(&sel)) == null);
+            try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+            try plan.interval_ends.put(&key, sel.current_position);
+
+            failing.fail_index = failing.alloc_index;
+            try std.testing.expectError(error.OutOfMemory, selector_state.spillLiveCallerClobbersForCall(&sel));
+            try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+            try std.testing.expectEqualDeep(loc, sel.values.get(&key).?.loc);
+            failing.fail_index = std.math.maxInt(usize);
+            try std.testing.expect((try selector_state.spillLiveCallerClobbersForCall(&sel)) == null);
+            const store: x86_64_machine.Instruction = if (loc == .rax) .{ .spill_rax_rsp = .slot0 } else .{ .spill_eax_rsp = .slot0 };
+            try std.testing.expectEqualSlices(x86_64_machine.Instruction, &.{store}, machine.instructions.items);
+            try std.testing.expect(sel.spill_slots.contains(&key));
+            try std.testing.expect(sel.values.getKey(&equal_key).?.ptr == key[0..].ptr);
+        }
+    }
+}
+
+test "caller sole accumulator checks dependent liveness before spilling" {
+    const a = std.testing.allocator;
+    var machine = MachineFunction.init("caller-liveness", .void);
+    defer machine.deinit(a);
+    var sel = ComposedBlockSelector.init(a, &machine);
+    defer sel.deinit();
+    selector_state.beginPhysicalBindingFacts(&sel);
+    sel.stack_frame_bytes = 64;
+    sel.current_position = 3;
+    try selector_state.bindValueLoc(&sel, "index", .rax);
+    try selector_state.bindValueLoc(&sel, "owner", .{ .stack_i32_ptr = .{
+        .disp = 4,
+        .index = .{ .reg = .r8, .name = "index" },
+    } });
+    try std.testing.expectError(error.AddressDependencyMissingPlan, selector_state.spillLiveCallerClobbersForCall(&sel));
+    var plan = SelectorAllocationPlan.init(a);
+    defer plan.deinit();
+    sel.allocation_plan = &plan;
+    try plan.interval_ends.put("index", 1);
+    try std.testing.expectError(error.AddressDependencyMissingOwnerPlanEntry, selector_state.spillLiveCallerClobbersForCall(&sel));
+    try std.testing.expect(sel.values.get("index").?.loc == .rax);
+    try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+    try plan.interval_ends.put("owner", 4);
+    try std.testing.expect((try selector_state.spillLiveCallerClobbersForCall(&sel)) == null);
+    try std.testing.expectEqualSlices(x86_64_machine.Instruction, &.{.{ .spill_rax_rsp = .slot0 }}, machine.instructions.items);
+}
+
+test "caller sole accumulator without a surviving witness scans the remaining binding" {
+    const a = std.testing.allocator;
+    var machine = MachineFunction.init("caller-unknown", .void);
+    defer machine.deinit(a);
+    var sel = ComposedBlockSelector.init(a, &machine);
+    defer sel.deinit();
+    selector_state.beginPhysicalBindingFacts(&sel);
+    var plan = SelectorAllocationPlan.init(a);
+    defer plan.deinit();
+    sel.allocation_plan = &plan;
+    sel.stack_frame_bytes = 64;
+    try selector_state.bindValueLoc(&sel, "remaining", .eax);
+    try selector_state.bindValueLoc(&sel, "last", .rax);
+    try std.testing.expect(selector_state.removeValueBinding(&sel, "last"));
+    try std.testing.expect(sel.last_accumulator_name == null);
+    try std.testing.expect((try selector_state.spillLiveCallerClobbersForCall(&sel)) == null);
+    try std.testing.expectEqualSlices(x86_64_machine.Instruction, &.{.{ .spill_eax_rsp = .slot0 }}, machine.instructions.items);
+}
+
 test "generic cfg selector caller spills live accumulator aliases to their preferred home" {
     for ([_]bool{ false, true }) |tracked| {
         for ([_]bool{ false, true }) |wide| {

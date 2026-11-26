@@ -1,13 +1,11 @@
 # Next steps
 
-**Select.body selection costs.** Using a known accumulator binding and the
-existing scalar clobber key reduced x86_64 selection time on the saved function.
-The accumulator change saved 0.894–1.014 seconds. The scalar lookup saved
-0.295–0.369 seconds by run order across two balanced timing blocks. Its
-confirmation selected the function in 8.268 and 8.340 seconds with identical
-machine code, ELF and all eight retry outcomes. The singleton boundary, frame
-join and prehashed SSA trials fell below the whole-function threshold.
-[Per-change timings and validation](evidence/select_body_selection_costs_20261125.md)
+**Select.body selection costs.** A fresh matched comparison on the complete
+saved function reduced x86_64 selection from 42.885 to 6.844 seconds and
+from 42.925 to 6.806 seconds in reverse order. Selection time fell 84.09%
+and peak process RSS fell about 748 MiB. All four runs matched the same
+machine code, ELF, selection owner and eight ordered retry outcomes.
+[Per-change timings, validation and remaining costs](evidence/select_body_selection_costs_20261125.md)
 
 **Select.body register conflicts.** The x86_64 selector now uses its existing
 scalar and pair counts to skip searches of provably empty registers. On the

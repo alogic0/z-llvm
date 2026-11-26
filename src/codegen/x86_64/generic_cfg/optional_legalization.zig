@@ -88,33 +88,34 @@ pub const Budget = struct {
 pub fn next(allocator: std.mem.Allocator, function: ir.Function, context: ?*const machine.ReadOnlyModuleContext, profile: ?*profiling.Profile) !?Rewrite {
     const scope = profiling.enter(profile, .legalize);
     defer scope.end();
-    if (try apply(.@"narrow_abi.zig.legalizeSelfTail", allocator, function, context, profile)) |rewrite| return rewrite;
-    if (try apply(.@"narrow_abi.zig.legalizeTail", allocator, function, context, profile)) |rewrite| return rewrite;
-    if (try apply(.@"narrow_abi.zig.legalizeSigned", allocator, function, context, profile)) |rewrite| return rewrite;
-    if (try apply(.@"memory_bytes.zig.legalize", allocator, function, context, profile)) |rewrite| return rewrite;
-    if (try apply(.@"memory_bitcasts.zig.legalize", allocator, function, context, profile)) |rewrite| return rewrite;
+    var no_vector_or_float = false;
+    if (try apply(.@"narrow_abi.zig.legalizeSelfTail", allocator, function, context, profile, &no_vector_or_float)) |rewrite| return rewrite;
+    if (try apply(.@"narrow_abi.zig.legalizeTail", allocator, function, context, profile, &no_vector_or_float)) |rewrite| return rewrite;
+    if (try apply(.@"narrow_abi.zig.legalizeSigned", allocator, function, context, profile, &no_vector_or_float)) |rewrite| return rewrite;
+    if (try apply(.@"memory_bytes.zig.legalize", allocator, function, context, profile, &no_vector_or_float)) |rewrite| return rewrite;
+    if (try apply(.@"memory_bitcasts.zig.legalize", allocator, function, context, profile, &no_vector_or_float)) |rewrite| return rewrite;
     inline for (std.enums.values(Stage)) |stage| {
         if (stage == .@"narrow_abi.zig.legalizeSelfTail" or stage == .@"narrow_abi.zig.legalizeSigned" or stage == .@"narrow_abi.zig.legalizeTail" or stage == .@"memory_bitcasts.zig.legalize" or stage == .@"memory_bytes.zig.legalize") continue;
-        if (try apply(stage, allocator, function, context, profile)) |rewrite| return rewrite;
+        if (try apply(stage, allocator, function, context, profile, &no_vector_or_float)) |rewrite| return rewrite;
     }
     return null;
 }
 
-fn apply(comptime stage: Stage, allocator: std.mem.Allocator, function: ir.Function, context: ?*const machine.ReadOnlyModuleContext, profile: ?*profiling.Profile) !?Rewrite {
+fn apply(comptime stage: Stage, allocator: std.mem.Allocator, function: ir.Function, context: ?*const machine.ReadOnlyModuleContext, profile: ?*profiling.Profile, no_vector_or_float: *bool) !?Rewrite {
     var attempt = profiling.Attempt.init(profile, @backingInt(stage), @tagName(stage), allocator);
     defer attempt.end();
     const measured = attempt.allocator();
     const candidate = try switch (stage) {
-        .@"limb_integers.zig.legalize" => @import("limb_integers.zig").legalize(measured, function, context),
+        .@"limb_integers.zig.legalize" => @import("limb_integers.zig").legalizeWithTypeCheck(measured, function, context, no_vector_or_float),
         .@"client_request_literals.zig.legalize" => @import("client_request_literals.zig").legalize(measured, function),
         .@"variadic_values.zig.legalize" => @import("variadic_values.zig").legalize(measured, function),
         .@"floating_atomics.zig.legalize" => @import("floating_atomics.zig").legalize(measured, function),
         .@"incoming_byval80.zig.legalize" => @import("incoming_byval80.zig").legalize(measured, function, context),
         .@"aligned_stack.zig.legalize" => @import("aligned_stack.zig").legalize(measured, function, context),
         .@"floating_vectors.zig.legalize" => @import("floating_vectors.zig").legalize(measured, function, context),
-        .@"binary128_arithmetic.zig.legalize" => @import("binary128_arithmetic.zig").legalize(measured, function),
-        .@"floating_payloads.zig.legalize" => @import("floating_payloads.zig").legalize(measured, function, context),
-        .@"integer_vectors.zig.legalize" => @import("integer_vectors.zig").legalize(measured, function, context),
+        .@"binary128_arithmetic.zig.legalize" => if (no_vector_or_float.*) null else @import("binary128_arithmetic.zig").legalize(measured, function),
+        .@"floating_payloads.zig.legalize" => if (no_vector_or_float.*) null else @import("floating_payloads.zig").legalize(measured, function, context),
+        .@"integer_vectors.zig.legalize" => if (no_vector_or_float.*) null else @import("integer_vectors.zig").legalize(measured, function, context),
         .@"integer_memory.zig.legalize" => @import("integer_memory.zig").legalize(measured, function, context),
         .@"pair_memory.zig.legalize" => @import("pair_memory.zig").legalize(measured, function, context),
         .@"wide_integer_forms.zig.legalizeForPhysicalAbi" => @import("wide_integer_forms.zig").legalizeForPhysicalAbi(measured, function),
@@ -228,5 +229,66 @@ test "optional legalization profiling records every registered stage" {
         try std.testing.expectEqualStrings(@tagName(stage), profile.legalizers[index].stage);
         try std.testing.expectEqual(@as(u64, 1), profile.legalizers[index].attempts);
         try std.testing.expectEqual(@as(u64, 0), profile.legalizers[index].errors);
+    }
+}
+
+test "optional type scan publishes absence only after a complete limb walk" {
+    const limb = @import("limb_integers.zig");
+    const Case = struct { text: []const u8, absent: bool };
+    const cases = [_]Case{
+        .{ .text = "define i32 @f(i32 %x) {\nentry:\n %r = add i32 %x, 1\n ret i32 %r\n}\n", .absent = true },
+        .{ .text = "define float @f() {\nentry:\n ret float 1.0\n}\n", .absent = false },
+        .{ .text = "define void @f() {\nentry:\n %slot = alloca x86_fp80\n ret void\n}\n", .absent = false },
+        .{ .text = "define void @f(ptr %p) {\nentry:\n store half undef, ptr %p\n ret void\n}\n", .absent = false },
+        .{ .text = "define void @f(ptr %p) {\nentry:\n %v = getelementptr fp128, ptr %p, i32 1\n ret void\n}\n", .absent = false },
+        .{ .text = "define i32 @f(<4 x i32> %v) {\nentry:\n %x = extractelement <4 x i32> %v, i32 0\n ret i32 %x\n}\n", .absent = false },
+        .{ .text = "define void @f(<4 x i140> %v) {\nentry:\n ret void\n}\n", .absent = false },
+        .{ .text = "define void @f() {\nentry:\n %x = add i256 1, 2\n %y = alloca i32\n ret void\n}\n", .absent = false },
+    };
+    for (cases) |case| {
+        var module = try ir.Module.parse(std.testing.allocator, case.text);
+        defer module.deinit();
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var absent = !case.absent;
+        _ = try limb.legalizeWithTypeCheck(arena.allocator(), module.functions.items[0], null, &absent);
+        try std.testing.expectEqual(case.absent, absent);
+    }
+}
+
+test "optional type scan keeps opaque calls and discards previous function facts" {
+    var module = try ir.Module.parse(std.testing.allocator, "define void @f() {\nentry:\n call void @g()\n ret void\n}\n");
+    defer module.deinit();
+    const function = module.functions.items[0];
+    const inst = &function.blocks.items[0].instructions.items[0];
+    const limb = @import("limb_integers.zig");
+    var absent = false;
+    try std.testing.expect((try limb.legalizeWithTypeCheck(std.testing.allocator, function, null, &absent)) == null);
+    try std.testing.expect(absent);
+    inst.kind.call.callee_function_ty = "void ()";
+    try std.testing.expect((try limb.legalizeWithTypeCheck(std.testing.allocator, function, null, &absent)) == null);
+    try std.testing.expect(!absent);
+    inst.removed = true;
+    try std.testing.expect((try limb.legalizeWithTypeCheck(std.testing.allocator, function, null, &absent)) == null);
+    try std.testing.expect(absent);
+}
+
+test "optional type scan retains positive rewrites and the original allocation error" {
+    inline for (.{
+        .{ Stage.@"binary128_arithmetic.zig.legalize", "define i1 @h(half %a, half %b) {\nentry:\n %r = fcmp oeq half %a, %b\n ret i1 %r\n}\n" },
+        .{ Stage.@"floating_payloads.zig.legalize", "define float @constant() {\nentry:\n ret float 1.0\n}\n" },
+        .{ Stage.@"integer_vectors.zig.legalize", "define void @v(ptr %p) {\nentry:\n %x = load <2 x i32>, ptr %p, align 1\n ret void\n}\n" },
+    }) |case| {
+        var module = try ir.Module.parse(std.testing.allocator, case[1]);
+        defer module.deinit();
+        const function = module.functions.items[0];
+        var absent = true;
+        const donor = try apply(.@"limb_integers.zig.legalize", std.testing.allocator, function, null, null, &absent);
+        try std.testing.expect(donor == null and !absent);
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+        try std.testing.expectError(error.OutOfMemory, apply(case[0], failing.allocator(), function, null, null, &absent));
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try std.testing.expect((try apply(case[0], arena.allocator(), function, null, null, &absent)) != null);
     }
 }

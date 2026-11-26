@@ -112,10 +112,21 @@ const TupleUses = struct {
 const Touched = struct {
     pub const Error = error{};
     found: *bool,
+    no_vector_or_float: ?*bool,
     pub fn visit(t: Touched, _: *const ir.Value, ty: ir.Type) Error!void {
         t.found.* = t.found.* or wide(ty) or limbVector(ty);
+        if (t.no_vector_or_float) |plain| observeType(plain, ty);
     }
 };
+
+// These optional legalizers own vector and floating-point forms. A scalar
+// float return can legalize even when the only literal is in a terminator.
+fn observeType(no_vector_or_float: *bool, ty: ir.Type) void {
+    switch (ty) {
+        .vector, .half, .float, .double, .x86_fp80, .fp128 => no_vector_or_float.* = false,
+        else => {},
+    }
+}
 const MemoryOnlyTouched = struct {
     pub const Error = error{};
     found: *bool,
@@ -130,9 +141,22 @@ fn memoryOnlyInstruction(inst: *const ir.Instruction) bool {
     if (inst.kind == .gep) found = found or (raw.width(inst.kind.gep.source_ty) orelse 0) > max_abi_bits;
     return found;
 }
-fn touches(inst: *const ir.Instruction) bool {
-    var found = if (inst.resultType()) |ty| wide(ty) or limbVector(ty) else false;
-    _ = ir.operands.instruction(inst, Touched{ .found = &found }) catch unreachable;
+fn touches(inst: *const ir.Instruction, no_vector_or_float: ?*bool) bool {
+    const result = inst.resultType();
+    var found = if (result) |ty| wide(ty) or limbVector(ty) else false;
+    if (no_vector_or_float) |plain| {
+        if (result) |ty| observeType(plain, ty);
+        switch (inst.kind) {
+            .alloca => |x| observeType(plain, x.allocated_ty),
+            .gep => |x| observeType(plain, x.source_ty),
+            .call => |call| if (call.raw_args != null or call.callee_function_ty != null or call.inline_asm != null or call.operand_bundle != null) {
+                plain.* = false;
+            },
+            .extractelement, .insertelement, .shufflevector => plain.* = false,
+            else => {},
+        }
+    }
+    _ = ir.operands.instruction(inst, Touched{ .found = &found, .no_vector_or_float = no_vector_or_float }) catch unreachable;
     if (inst.kind == .alloca) found = found or wide(inst.kind.alloca.allocated_ty);
     if (inst.kind == .gep) found = found or wide(inst.kind.gep.source_ty);
     return found;
@@ -687,18 +711,43 @@ pub fn privateReturnType(source: ir.Type) ?ir.Type {
 }
 
 pub fn legalize(a: std.mem.Allocator, source: ir.Function, context: ?*const machine.ReadOnlyModuleContext) !?ir.Function {
-    return lower(a, source, context) catch |err| switch (err) {
+    return legalizeWithTypeCheck(a, source, context, null);
+}
+
+/// A complete negative scan can also answer whether later optional passes
+/// need to examine this same function. A refusal or short scan proves nothing.
+pub fn legalizeWithTypeCheck(a: std.mem.Allocator, source: ir.Function, context: ?*const machine.ReadOnlyModuleContext, no_vector_or_float: ?*bool) !?ir.Function {
+    if (no_vector_or_float) |plain| plain.* = false;
+    return lower(a, source, context, no_vector_or_float) catch |err| switch (err) {
         error.UnsupportedLimbInteger => null,
         else => return err,
     };
 }
-fn lower(a: std.mem.Allocator, source: ir.Function, context: ?*const machine.ReadOnlyModuleContext) !?ir.Function {
+fn lower(a: std.mem.Allocator, source: ir.Function, context: ?*const machine.ReadOnlyModuleContext, no_vector_or_float: ?*bool) !?ir.Function {
     if (limbVector(source.ret_ty)) return error.UnsupportedLimbInteger;
     for (source.params.items) |param| if (limbVector(param.ty)) return error.UnsupportedLimbInteger;
     var needed = wide(source.ret_ty);
-    for (source.params.items) |param| needed = needed or wide(param.ty);
-    for (source.blocks.items) |block| for (block.instructions.items) |*inst| if (!inst.removed) {
-        needed = needed or touches(inst);
+    var plain = true;
+    const observed = if (no_vector_or_float != null) &plain else null;
+    if (observed) |p| observeType(p, source.ret_ty);
+    for (source.params.items) |param| {
+        needed = needed or wide(param.ty);
+        if (observed) |p| observeType(p, param.ty);
+    }
+    for (source.blocks.items) |block| {
+        if (observed) |p| if (block.terminator) |term| switch (term) {
+            .ret => |r| observeType(p, r.ty),
+            .condbr => |br| observeType(p, br.cond_ty),
+            .@"switch" => |s| observeType(p, s.cond_ty),
+            .indirectbr => |br| observeType(p, br.addr_ty),
+            .br, .@"unreachable" => {},
+        };
+        for (block.instructions.items) |*inst| if (!inst.removed) {
+            needed = needed or touches(inst, observed);
+        };
+    }
+    if (!needed) if (no_vector_or_float) |p| {
+        p.* = plain;
     };
     if (!needed or source.blocks.items.len == 0) return null;
     if (source.is_varargs or !helpers.isDefaultOrFastcc(source.calling_conv) or
@@ -801,7 +850,7 @@ fn lower(a: std.mem.Allocator, source: ir.Function, context: ?*const machine.Rea
                     continue;
                 }
             }
-            if (!touches(&inst)) {
+            if (!touches(&inst, null)) {
                 try block.instructions.append(a, inst);
                 continue;
             }

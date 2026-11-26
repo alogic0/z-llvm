@@ -93,7 +93,7 @@ fn summarizeStageTwoPressure(allocator: std.mem.Allocator, function: ir.Function
     var first_exceeding_live_values: usize = 0;
     var pressure_summary = PressureSummaryState{};
     for (liveness.blocks.items, 0..) |block, block_index| {
-        const live_in_count = block.live_in.count();
+        const live_in_count = block.live_in_count;
         const live_out_count = block.live_out.count();
         if (live_in_count > max_live_in) max_live_in = live_in_count;
         if (live_out_count > max_live_out) max_live_out = live_out_count;
@@ -259,43 +259,161 @@ fn buildStageTwoLivenessWithGraph(allocator: std.mem.Allocator, function: ir.Fun
         }
     }
 
-    const queued = try allocator.alloc(bool, blocks.items.len);
+    for (blocks.items) |*block| {
+        try unionSet(&block.live_out, block.phi_out);
+        try unionSet(&block.seed_in, block.uses);
+        var phi_names = block.phi_out.keyIterator();
+        while (phi_names.next()) |name| {
+            if (!block.defs.contains(name.*)) try block.seed_in.put(name.*, {});
+        }
+        block.live_in_count = block.seed_in.count();
+    }
+
+    // Short graphs use the ordinary borrowed slices directly.
+    var origins = if (blocks.items.len >= 64)
+        OutgoingOrigins.init(allocator, blocks.items, graph)
+    else
+        null;
+    if (origins) |*index| {
+        defer index.deinit(allocator);
+        try propagateLiveIn(allocator, blocks.items, graph, index);
+    } else try propagateLiveIn(allocator, blocks.items, graph, {});
+
+    return .{
+        .allocator = allocator,
+        .blocks = blocks,
+        .edge_count = edge_count,
+    };
+}
+
+// Each pending entry descends from one immutable seed slice. A destination
+// never removes an OUT entry, so a second delivery of the same origin can
+// reuse a successful lookup. Distinct seeds with equal bytes remain distinct
+// here. Their first delivery still uses the map's canonical stored key.
+const OutgoingOrigins = struct {
+    names: [][]const u8,
+    row_offsets: []u32,
+    words: []u64,
+    stride: usize,
+
+    const absent = std.math.maxInt(u32);
+    const budget = 4 * 1024 * 1024;
+
+    fn init(a: std.mem.Allocator, blocks: []const StageTwoBlock, graph: cfg.Graph) ?OutgoingOrigins {
+        if (blocks.len > budget / @sizeOf(u32)) return null;
+        var names: usize = 0;
+        var rows: usize = 0;
+        for (blocks, 0..) |block, i| {
+            names = std.math.add(usize, names, block.seed_in.count()) catch return null;
+            if (graph.successors(i).len > 1) rows += 1;
+        }
+        const stride = planeStride(blocks.len, names, rows) orelse return null;
+
+        const slices = a.alloc([]const u8, names) catch return null;
+        const offsets = a.alloc(u32, blocks.len) catch {
+            a.free(slices);
+            return null;
+        };
+        const words = a.alloc(u64, rows * stride) catch {
+            a.free(offsets);
+            a.free(slices);
+            return null;
+        };
+        @memset(words, 0);
+        var next_row: usize = 0;
+        for (offsets, 0..) |*offset, i| {
+            offset.* = absent;
+            if (graph.successors(i).len > 1) {
+                offset.* = @intCast(next_row);
+                next_row += stride;
+            }
+        }
+        return .{ .names = slices, .row_offsets = offsets, .words = words, .stride = stride };
+    }
+
+    fn planeStride(blocks: usize, names: usize, rows: usize) ?usize {
+        if (names == 0 or rows == 0 or blocks > budget / @sizeOf(u32)) return null;
+        const after_offsets = budget - blocks * @sizeOf(u32);
+        if (names > after_offsets / @sizeOf([]const u8)) return null;
+        const word_budget = (after_offsets - names * @sizeOf([]const u8)) / @sizeOf(u64);
+        const stride = 1 + (names - 1) / 64;
+        return if (rows <= word_budget / stride) stride else null;
+    }
+
+    fn deinit(origins: *OutgoingOrigins, a: std.mem.Allocator) void {
+        a.free(origins.words);
+        a.free(origins.row_offsets);
+        a.free(origins.names);
+    }
+
+    fn row(origins: *OutgoingOrigins, block: usize) ?[]u64 {
+        const offset = origins.row_offsets[block];
+        return if (offset == absent) null else origins.words[offset..][0..origins.stride];
+    }
+
+    fn foundOutgoing(bits: ?[]u64, id: u32, name: []const u8, out: *NameSet) !bool {
+        const words = bits orelse return (try out.getOrPut(name)).found_existing;
+        const word = &words[id / 64];
+        const mask = @as(u64, 1) << @intCast(id % 64);
+        // Even a duplicate can grow a full table. Keep its original rehash,
+        // allocation failure handling and subsequent iteration order.
+        if (word.* & mask != 0 and out.unmanaged.available != 0) return true;
+        const found = (try out.getOrPut(name)).found_existing;
+        word.* |= mask;
+        return found;
+    }
+};
+
+fn propagateLiveIn(allocator: std.mem.Allocator, blocks: []StageTwoBlock, graph: cfg.Graph, origins: anytype) !void {
+    const indexed = @TypeOf(origins) != void;
+    const Change = if (indexed) u32 else []const u8;
+    const queued = try allocator.alloc(bool, blocks.len);
     defer allocator.free(queued);
     @memset(queued, true);
     var pending: std.ArrayList(usize) = .empty;
     defer pending.deinit(allocator);
-    try pending.ensureTotalCapacity(allocator, blocks.items.len);
-    for (0..blocks.items.len) |index| pending.appendAssumeCapacity(index);
+    try pending.ensureTotalCapacity(allocator, blocks.len);
+    for (0..blocks.len) |index| pending.appendAssumeCapacity(index);
 
     // Within this solve the graph, uses, defs and PHI contributions are fixed.
     // Keep the accumulated sets and send each new live-in name to predecessors
     // once, instead of rebuilding successor unions every time a block changes.
-    const incoming_changes = try allocator.alloc(std.ArrayList([]const u8), blocks.items.len);
+    const incoming_changes = try allocator.alloc(std.ArrayList(Change), blocks.len);
     defer allocator.free(incoming_changes);
     @memset(incoming_changes, .empty);
     defer for (incoming_changes) |*changes| changes.deinit(allocator);
-    for (blocks.items, incoming_changes) |*block, *changes| {
-        try unionSet(&block.live_out, block.phi_out);
-        try unionSet(&block.live_in, block.uses);
-        var phi_names = block.phi_out.keyIterator();
-        while (phi_names.next()) |name| {
-            if (!block.defs.contains(name.*)) try block.live_in.put(name.*, {});
+    var next_origin: usize = 0;
+    for (blocks, incoming_changes) |*block, *changes| {
+        var names = block.seed_in.keyIterator();
+        while (names.next()) |name| {
+            if (indexed) {
+                origins.names[next_origin] = name.*;
+                try changes.append(allocator, @intCast(next_origin));
+                next_origin += 1;
+            } else try changes.append(allocator, name.*);
         }
-        var names = block.live_in.keyIterator();
-        while (names.next()) |name| try changes.append(allocator, name.*);
     }
     while (pending.pop()) |index| {
         queued[index] = false;
         for (graph.predecessors(index)) |predecessor| {
-            const block = &blocks.items[predecessor];
-            for (incoming_changes[index].items) |name| {
-                if ((try block.live_out.getOrPut(name)).found_existing) continue;
+            const block = &blocks[predecessor];
+            const row = if (indexed) origins.row(predecessor) else {};
+            for (incoming_changes[index].items) |change| {
+                const name = if (indexed) origins.names[change] else change;
+                const found = if (indexed)
+                    try OutgoingOrigins.foundOutgoing(row, change, name, &block.live_out)
+                else
+                    (try block.live_out.getOrPut(name)).found_existing;
+                if (found) continue;
                 // A self-edge still needs its OUT contribution, but every
                 // consumed name is already in its IN. Avoid mutating the
                 // source batch (and invalidating its slice) while traversing.
                 if (predecessor == index or block.defs.contains(name)) continue;
-                if ((try block.live_in.getOrPut(name)).found_existing) continue;
-                try incoming_changes[predecessor].append(allocator, name);
+                // A propagated IN name already has an OUT entry. After a new
+                // OUT insertion, only the fixed seed can already contain it.
+                if (block.seed_in.contains(name)) continue;
+                try incoming_changes[predecessor].append(allocator, change);
+                block.live_in_count += 1;
                 // Only IN growth affects predecessors. At most one queued
                 // entry per block keeps the original queue capacity sufficient.
                 if (!queued[predecessor]) {
@@ -306,12 +424,6 @@ fn buildStageTwoLivenessWithGraph(allocator: std.mem.Allocator, function: ir.Fun
         }
         incoming_changes[index].clearRetainingCapacity();
     }
-
-    return .{
-        .allocator = allocator,
-        .blocks = blocks,
-        .edge_count = edge_count,
-    };
 }
 
 fn stage2SpillSlotsNeeded(live_values: usize) usize {
@@ -344,7 +456,8 @@ const StageTwoBlock = struct {
     defs: NameSet,
     uses: NameSet,
     phi_out: NameSet,
-    live_in: NameSet,
+    seed_in: NameSet,
+    live_in_count: usize = 0,
     live_out: NameSet,
 
     fn init(allocator: std.mem.Allocator, name: []const u8) StageTwoBlock {
@@ -353,7 +466,7 @@ const StageTwoBlock = struct {
             .defs = NameSet.init(allocator),
             .uses = NameSet.init(allocator),
             .phi_out = NameSet.init(allocator),
-            .live_in = NameSet.init(allocator),
+            .seed_in = NameSet.init(allocator),
             .live_out = NameSet.init(allocator),
         };
     }
@@ -362,10 +475,34 @@ const StageTwoBlock = struct {
         block.defs.deinit();
         block.uses.deinit();
         block.phi_out.deinit();
-        block.live_in.deinit();
+        block.seed_in.deinit();
         block.live_out.deinit();
     }
 };
+
+// Used by exact-set checks. Only the count is needed by ordinary pressure
+// analysis. Seed entries retain their original slices, including overlaps.
+const IncomingKeys = struct {
+    block: *const StageTwoBlock,
+    seeds: NameSet.KeyIterator,
+    outgoing: NameSet.KeyIterator,
+
+    fn init(block: *const StageTwoBlock) IncomingKeys {
+        return .{ .block = block, .seeds = block.seed_in.keyIterator(), .outgoing = block.live_out.keyIterator() };
+    }
+
+    fn next(it: *IncomingKeys) ?[]const u8 {
+        if (it.seeds.next()) |key| return key.*;
+        while (it.outgoing.next()) |key| {
+            if (!it.block.defs.contains(key.*) and !it.block.seed_in.contains(key.*)) return key.*;
+        }
+        return null;
+    }
+};
+
+fn containsIncoming(block: *const StageTwoBlock, name: []const u8) bool {
+    return block.seed_in.contains(name) or (!block.defs.contains(name) and block.live_out.contains(name));
+}
 
 pub const SelectorValueInterval = struct {
     name: []const u8,
@@ -1265,7 +1402,7 @@ fn collectTerminatorUses(stage_block: *StageTwoBlock, terminator: ir.Terminator,
     }
 }
 
-fn collectInstructionNamedUses(uses: *NameSet, instruction: ir.Instruction, pressure_exempt_values: NameSet) !void {
+pub fn collectInstructionNamedUses(uses: anytype, instruction: ir.Instruction, pressure_exempt_values: NameSet) !void {
     switch (instruction.kind) {
         .binary => |binary| {
             try addNamedPressureUse(uses, binary.lhs, pressure_exempt_values);
@@ -1342,7 +1479,7 @@ pub fn instructionUsesName(allocator: std.mem.Allocator, instruction: ir.Instruc
     return uses.contains(name);
 }
 
-fn collectTerminatorNamedUses(uses: *NameSet, terminator: ir.Terminator, pressure_exempt_values: NameSet) !void {
+pub fn collectTerminatorNamedUses(uses: anytype, terminator: ir.Terminator, pressure_exempt_values: NameSet) !void {
     switch (terminator) {
         .ret => |ret| if (ret.value) |value| try addNamedPressureUse(uses, value, pressure_exempt_values),
         .br => {},
@@ -1369,7 +1506,7 @@ fn instructionPressureBoundary(instruction: ir.Instruction) []const u8 {
     return instruction.result orelse @tagName(instruction.kind);
 }
 
-fn addNamedPressureUse(set: *NameSet, value: ir.Value, pressure_exempt_values: NameSet) !void {
+fn addNamedPressureUse(set: anytype, value: ir.Value, pressure_exempt_values: NameSet) !void {
     const name = namedValue(value) orelse return;
     if (pressure_exempt_values.contains(name)) return;
     try set.put(name, {});
@@ -1452,8 +1589,80 @@ test "stage two worklist retains uses through every indirect successor" {
     try std.testing.expectEqual(@as(usize, 2), live.blocks.items[0].live_out.count());
     try std.testing.expect(live.blocks.items[0].live_out.contains("a"));
     try std.testing.expect(live.blocks.items[0].live_out.contains("b"));
-    try std.testing.expectEqual(@as(usize, 0), live.blocks.items[0].live_in.count());
+    try std.testing.expectEqual(@as(usize, 0), live.blocks.items[0].live_in_count);
     try expectLivenessMatchesFullSweeps(std.testing.allocator, module.functions.items[0], live);
+}
+
+test "stage two worklist derived IN preserves seed and first outgoing backing across solves" {
+    const a = std.testing.allocator;
+    // Equal raw names have distinct, stable addresses in the two versions.
+    const storage = try a.dupe(u8, "xxxyyxxxyy");
+    defer a.free(storage);
+    var module = try ir.Module.parse(a,
+        \\define i64 @keys(i64 %x, i64 %y, i1 %take) {
+        \\entry:
+        \\ br label %before
+        \\before:
+        \\ br label %middle
+        \\middle:
+        \\ %local = add i64 %x, 1
+        \\ br i1 %take, label %left, label %right
+        \\left:
+        \\ %ll = add i64 %x, %y
+        \\ br label %join
+        \\right:
+        \\ %rr = sub i64 %x, %y
+        \\ br label %join
+        \\join:
+        \\ %p = phi i64 [ %ll, %left ], [ %rr, %right ]
+        \\ ret i64 %p
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    const function = module.functions.items[0];
+    for ([_]usize{ 0, 5 }) |offset| {
+        const names: []u8 = storage[offset..][0..5];
+        function.blocks.items[2].instructions.items[0].kind.binary.lhs = .{ .named = names[0..1] };
+        function.blocks.items[3].instructions.items[0].kind.binary.lhs = .{ .named = names[1..2] };
+        function.blocks.items[4].instructions.items[0].kind.binary.lhs = .{ .named = names[2..3] };
+        function.blocks.items[3].instructions.items[0].kind.binary.rhs = .{ .named = names[3..4] };
+        function.blocks.items[4].instructions.items[0].kind.binary.rhs = .{ .named = names[4..5] };
+        var live = try buildStageTwoLiveness(a, function);
+        defer live.deinit();
+        try expectLivenessMatchesFullSweeps(a, function, live);
+        const middle = &live.blocks.items[2];
+        const out_x = middle.live_out.getKey("x").?;
+        const out_y = middle.live_out.getKey("y").?;
+        try std.testing.expect(out_x.ptr == names.ptr + 1 or out_x.ptr == names.ptr + 2);
+        try std.testing.expect(out_y.ptr == names.ptr + 3 or out_y.ptr == names.ptr + 4);
+        var keys = IncomingKeys.init(middle);
+        while (keys.next()) |key| {
+            if (std.mem.eql(u8, key, "x")) try std.testing.expect(key.ptr == names.ptr);
+            if (std.mem.eql(u8, key, "y")) try std.testing.expect(key.ptr == out_y.ptr);
+        }
+        try std.testing.expect(live.blocks.items[1].live_out.getKey("x").?.ptr == names.ptr);
+        try std.testing.expect(live.blocks.items[1].live_out.getKey("y").?.ptr == out_y.ptr);
+        try std.testing.expect(live.blocks.items[3].live_out.contains("ll"));
+        try std.testing.expect(!containsIncoming(&live.blocks.items[3], "ll"));
+    }
+}
+
+test "stage two worklist derived IN keeps the seed backing when a local definition kills the outgoing key" {
+    const a = std.testing.allocator;
+    const seed = try a.dupe(u8, "a");
+    defer a.free(seed);
+    const outgoing = try a.dupe(u8, "a");
+    defer a.free(outgoing);
+    var block = StageTwoBlock.init(a, "block");
+    defer block.deinit();
+    try block.seed_in.put(seed, {});
+    try block.defs.put(outgoing, {});
+    try block.live_out.put(outgoing, {});
+    var keys = IncomingKeys.init(&block);
+    try std.testing.expect(containsIncoming(&block, outgoing));
+    try std.testing.expect(keys.next().?.ptr == seed.ptr);
+    try std.testing.expect(keys.next() == null);
 }
 
 test "stage two worklist matches independent full sweeps across loop edges and unreachable blocks" {
@@ -1465,7 +1674,7 @@ test "stage two worklist matches independent full sweeps across loop edges and u
     var live = try buildStageTwoLiveness(a, function);
     defer live.deinit();
     try expectLivenessMatchesFullSweeps(a, function, live);
-    try std.testing.expect(live.blocks.items[5].live_in.contains("value"));
+    try std.testing.expect(containsIncoming(&live.blocks.items[5], "value"));
 }
 
 fn expectLivenessMatchesFullSweeps(a: std.mem.Allocator, function: ir.Function, live: StageTwoLiveness) !void {
@@ -1504,8 +1713,13 @@ fn expectLivenessMatchesFullSweeps(a: std.mem.Allocator, function: ir.Function, 
             if (try replaceSet(&expected[index].incoming, next_in)) changed = true;
         }
     }
-    for (live.blocks.items, expected) |block, state| {
-        try std.testing.expect(setEquals(block.live_in, state.incoming));
+    for (live.blocks.items, expected) |*block, state| {
+        try std.testing.expectEqual(@as(usize, state.incoming.count()), block.live_in_count);
+        var remaining = try state.incoming.clone();
+        defer remaining.deinit();
+        var keys = IncomingKeys.init(block);
+        while (keys.next()) |name| try std.testing.expect(remaining.remove(name));
+        try std.testing.expectEqual(@as(u32, 0), remaining.count());
         try std.testing.expect(setEquals(block.live_out, state.outgoing));
     }
 }
@@ -1576,9 +1790,91 @@ test "stage two worklist matches full sweeps for PHI and unreachable self loops"
     defer live.deinit();
     try expectLivenessMatchesFullSweeps(a, module.functions.items[0], live);
     try std.testing.expect(live.blocks.items[2].live_out.contains("next"));
-    try std.testing.expect(!live.blocks.items[2].live_in.contains("next"));
-    try std.testing.expect(live.blocks.items[3].live_in.contains("value"));
+    try std.testing.expect(!containsIncoming(&live.blocks.items[2], "next"));
+    try std.testing.expect(containsIncoming(&live.blocks.items[3], "value"));
     try std.testing.expect(live.blocks.items[3].live_out.contains("value"));
+}
+
+test "stage two worklist origin hits preserve first backing and the full table growth path" {
+    const a = std.testing.allocator;
+    const backing = try a.dupe(u8, "xx");
+    defer a.free(backing);
+    var failing = std.testing.FailingAllocator.init(a, .{});
+    var out = NameSet.init(failing.allocator());
+    defer out.deinit();
+    var words = [_]u64{ 0, 0 };
+    // The first key can be a PHI seed. Two independent origins may have
+    // equal spelling with different backing, including across word 64.
+    try out.put(backing[0..1], {});
+    try std.testing.expect(try OutgoingOrigins.foundOutgoing(&words, 0, backing[1..2], &out));
+    try std.testing.expect(try OutgoingOrigins.foundOutgoing(&words, 64, backing[0..1], &out));
+    try std.testing.expectEqualSlices(u64, &.{ 1, 1 }, &words);
+    try std.testing.expect(out.getKey("x").?.ptr == backing.ptr);
+
+    const fillers = [_][]const u8{ "a", "b", "c", "d", "e", "f", "g" };
+    for (fillers) |key| {
+        if (out.unmanaged.available == 0) break;
+        try out.put(key, {});
+    }
+    try std.testing.expectEqual(@as(u32, 0), out.unmanaged.available);
+    const capacity = out.capacity();
+    failing.fail_index = failing.alloc_index;
+    try std.testing.expect(try OutgoingOrigins.foundOutgoing(&words, 0, backing[1..2], &out));
+    try std.testing.expect(failing.has_induced_failure);
+    try std.testing.expectError(error.OutOfMemory, OutgoingOrigins.foundOutgoing(&words, 1, "new", &out));
+    try std.testing.expectEqual(@as(u64, 1), words[0]);
+    failing.fail_index = std.math.maxInt(usize);
+    try std.testing.expect(try OutgoingOrigins.foundOutgoing(&words, 0, backing[1..2], &out));
+    try std.testing.expect(out.capacity() > capacity);
+    try std.testing.expect(out.getKey("x").?.ptr == backing.ptr);
+    try std.testing.expect(!try OutgoingOrigins.foundOutgoing(&words, 1, "new", &out));
+    try std.testing.expect(try OutgoingOrigins.foundOutgoing(&words, 1, "new", &out));
+}
+
+test "stage two worklist bounds origin storage and releases partial optional allocations" {
+    const a = std.testing.allocator;
+    var module = try ir.Module.parse(a, worklist_late_growth_source);
+    defer module.deinit();
+    var graph = try planningGraph(a, module.functions.items[0]);
+    defer graph.deinit();
+    var blocks: [6]StageTwoBlock = undefined;
+    for (&blocks) |*block| block.* = StageTwoBlock.init(a, "");
+    defer for (&blocks) |*block| block.deinit();
+    try blocks[1].seed_in.put("x", {});
+    for (0..3) |fail_at| {
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_at });
+        try std.testing.expect(OutgoingOrigins.init(failing.allocator(), &blocks, graph) == null);
+        try std.testing.expect(failing.has_induced_failure);
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+    }
+    var origins = OutgoingOrigins.init(a, &blocks, graph).?;
+    defer origins.deinit(a);
+    try std.testing.expect(origins.row(1) == null);
+    try std.testing.expectEqualSlices(u64, &.{0}, origins.row(5).?);
+    try std.testing.expect(OutgoingOrigins.planeStride(10000, 20000, 3000) == null);
+    try std.testing.expect(OutgoingOrigins.planeStride(100, std.math.maxInt(usize), 2) == null);
+}
+
+test "stage two worklist compact origin propagation matches full sweeps across a diamond and an unreachable cycle" {
+    const a = std.testing.allocator;
+    var source: std.Io.Writer.Allocating = .init(a);
+    defer source.deinit();
+    // Preserve the trailing fork, whose two successors both acquire the
+    // same two seeds from the exit after their initial worklist pops.
+    const end = std.mem.lastIndexOfScalar(u8, worklist_late_growth_source, '}').?;
+    try source.writer.writeAll(worklist_late_growth_source[0..end]);
+    try source.writer.writeByte('\n');
+    for (0..64) |n| try source.writer.print("extra{d}:\n br label %extra{d}\n", .{ n, (n + 1) % 64 });
+    try source.writer.writeAll("}\n");
+    var module = try ir.Module.parse(a, source.written());
+    defer module.deinit();
+    try module.verify();
+    for (0..2) |_| {
+        var live = try buildStageTwoLiveness(a, module.functions.items[0]);
+        defer live.deinit();
+        try expectLivenessMatchesFullSweeps(a, module.functions.items[0], live);
+        try std.testing.expectEqual(@as(usize, 2), live.blocks.items[5].live_out.count());
+    }
 }
 
 test "stage two worklist propagates late growth through overlapping successor sets and resets per solve" {
@@ -1595,8 +1891,8 @@ test "stage two worklist propagates late growth through overlapping successor se
         try std.testing.expectEqual(@as(usize, 2), live.blocks.items[5].live_out.count());
         try std.testing.expect(live.blocks.items[5].live_out.contains("a"));
         try std.testing.expect(live.blocks.items[5].live_out.contains("b"));
-        try std.testing.expect(live.blocks.items[5].live_in.contains("choose"));
-        try std.testing.expectEqual(@as(usize, 0), live.blocks.items[0].live_in.count());
+        try std.testing.expect(containsIncoming(&live.blocks.items[5], "choose"));
+        try std.testing.expectEqual(@as(usize, 0), live.blocks.items[0].live_in_count);
     }
 }
 
@@ -1653,7 +1949,7 @@ test "stage two worklist grows populated pending batches through late requeues a
     defer live.deinit();
     try expectLivenessMatchesFullSweeps(a, function, live);
     try std.testing.expectEqual(@as(usize, 20), live.blocks.items[5].live_out.count());
-    try std.testing.expectEqual(@as(usize, 21), live.blocks.items[5].live_in.count());
+    try std.testing.expectEqual(@as(usize, 21), live.blocks.items[5].live_in_count);
     // Twenty additions exceed the initial list capacity both during seeding
     // and after the empty tail/branch blocks have already been popped. Forced
     // moving growth exercises failures after sets and batches are populated.

@@ -479,8 +479,15 @@ pub const AccumulatorDefinitionSession = struct {
     }
 
     fn requireAccumulatorReadyForCommit(session: *const AccumulatorDefinitionSession) !void {
-        if (session.selector.physical_binding_facts.accumulatorEmpty()) return;
+        const facts = &session.selector.physical_binding_facts;
+        if (facts.accumulatorEmpty()) return;
         const reused_source = session.reused_source;
+        if (facts.active and facts.accumulator == 1) {
+            const name = reused_source orelse return error.AccumulatorAliasConflict;
+            const binding = session.selector.values.getPtr(name) orelse return error.AccumulatorAliasConflict;
+            if (!locIsAccumulator(binding.loc)) return error.AccumulatorAliasConflict;
+            return;
+        }
         var it = session.selector.values.iterator();
         while (it.next()) |entry| switch (entry.value_ptr.loc) {
             .eax, .rax => if (reused_source == null or
@@ -603,28 +610,30 @@ fn copyValueSnapshot(
     selector: *ComposedBlockSelector,
     entries: []selector_types.ValueSnapshotEntry,
     inserted: ?[]const u8,
-    removed_key_slot: ?usize,
+    original_key_slot: ?usize,
 ) void {
     const skip = if (inserted) |name| selector.values.getPtr(name).? else null;
-    var removed = removed_key_slot;
+    var original = original_key_slot;
     var i: usize = 0;
     var it = selector.values.iterator();
     while (it.next()) |entry| {
         if (entry.value_ptr == skip) continue;
-        // The iterator visits key slots in ascending order. Until a rehash,
-        // deletion and insertion leave all surviving originals in place.
-        if (removed) |slot| {
-            if (@intFromPtr(entry.key_ptr) > slot) {
+        // Key slots stay in iteration order until a rehash. Substitute the
+        // original at its slot, or splice it before the next slot if removed.
+        if (original) |slot| {
+            const current = @intFromPtr(entry.key_ptr);
+            if (current >= slot) {
                 entries[i] = entries[entries.len - 1];
                 i += 1;
-                removed = null;
+                original = null;
+                if (current == slot) continue;
             }
         }
         entries[i] = .{ .name = entry.key_ptr.*, .binding = entry.value_ptr.* };
         i += 1;
     }
     // If the removed key came last, its saved entry is already in position.
-    std.debug.assert(i + @intFromBool(removed != null) == entries.len);
+    std.debug.assert(i + @intFromBool(original != null) == entries.len);
 }
 
 pub fn captureValueBindings(selector: *ComposedBlockSelector, entries: []selector_types.ValueSnapshotEntry) void {
@@ -640,7 +649,7 @@ pub fn captureValueBindings(selector: *ComposedBlockSelector, entries: []selecto
 pub fn materializeValueSnapshot(selector: *ComposedBlockSelector) void {
     if (selector.value_snapshot != .pending) return;
     const pending = selector.value_snapshot.pending;
-    copyValueSnapshot(selector, pending.entries, pending.inserted, pending.removed_key_slot);
+    copyValueSnapshot(selector, pending.entries, pending.inserted, pending.original_key_slot);
     selector.value_snapshot = .ready;
 }
 
@@ -980,6 +989,17 @@ pub fn restorePhysicalBindingFacts(selector: *ComposedBlockSelector) void {
     selector.physical_binding_facts = restored;
 }
 
+fn preserveOriginalBinding(selector: *ComposedBlockSelector, entry: std.StringHashMap(ValueBinding).Entry) void {
+    if (selector.value_snapshot != .pending) return;
+    const pending = &selector.value_snapshot.pending;
+    if (pending.inserted != null or pending.original_key_slot != null) {
+        materializeValueSnapshot(selector);
+        return;
+    }
+    pending.entries[pending.entries.len - 1] = .{ .name = entry.key_ptr.*, .binding = entry.value_ptr.* };
+    pending.original_key_slot = @intFromPtr(entry.key_ptr);
+}
+
 fn putValueBinding(
     selector: *ComposedBlockSelector,
     name: []const u8,
@@ -1002,9 +1022,9 @@ fn putValueBinding(
     const before = if (old) |entry| entry.value_ptr.loc else null;
     // A replacement with byte-equal spelling retains the original map key.
     const canonical_name = if (old) |entry| entry.key_ptr.* else name;
-    if (before != null) materializeValueSnapshot(selector);
+    if (old) |entry| preserveOriginalBinding(selector, entry);
     selector.values.putAssumeCapacity(name, binding);
-    if (selector.value_snapshot == .pending) selector.value_snapshot.pending.inserted = name;
+    if (old == null and selector.value_snapshot == .pending) selector.value_snapshot.pending.inserted = name;
     selector.physical_binding_facts.change(before, binding.loc, &selector.last_scalar_names, canonical_name);
     if (selector.physical_binding_facts.active) {
         if (locIsAccumulator(binding.loc)) {
@@ -1025,16 +1045,7 @@ pub fn removeValueBinding(selector: *ComposedBlockSelector, name: []const u8) bo
     }
     const old = selector.values.getEntry(name);
     const before = if (old) |entry| entry.value_ptr.loc else null;
-    if (old) |entry| {
-        if (selector.value_snapshot == .pending) {
-            const pending = &selector.value_snapshot.pending;
-            if (pending.inserted == null and pending.removed_key_slot == null) {
-                // Save the canonical key and binding before remove invalidates both cells.
-                pending.entries[pending.entries.len - 1] = .{ .name = entry.key_ptr.*, .binding = entry.value_ptr.* };
-                pending.removed_key_slot = @intFromPtr(entry.key_ptr);
-            } else materializeValueSnapshot(selector);
-        }
-    }
+    if (old) |entry| preserveOriginalBinding(selector, entry);
     const removed = selector.values.remove(name);
     if (removed) {
         selector.physical_binding_facts.change(before, null, &selector.last_scalar_names, name);
@@ -2930,8 +2941,10 @@ pub fn spillLiveCallerClobbersForCall(selector: *ComposedBlockSelector) !?Diagno
     defer accumulator_aliases.deinit(selector.allocator);
     var preserve_name: ?[]const u8 = null;
     if (!selector.physical_binding_facts.accumulatorEmpty()) {
+        const sole = if (soleAccumulatorName(selector)) |name| selector.values.getEntry(name) else null;
         var values = selector.values.iterator();
-        while (values.next()) |entry| {
+        var next = if (sole != null) sole else values.next();
+        while (next) |entry| : (next = if (sole != null) null else values.next()) {
             const loc = entry.value_ptr.loc;
             switch (loc) {
                 .eax, .rax => {},
@@ -3326,9 +3339,30 @@ pub fn spillLiveValuesForCfgBoundary(selector: *ComposedBlockSelector) !void {
     }
 }
 
+// With no address dependencies, each boundary register is live solely by its
+// own interval. Pair and XMM bindings have no canonical name witness.
+fn boundaryRegistersAreKnownDead(selector: *const ComposedBlockSelector) !bool {
+    const facts = &selector.physical_binding_facts;
+    if (!facts.active or !std.mem.allEqual(usize, &facts.pair, 0) or
+        !std.mem.allEqual(usize, &facts.xmm, 0)) return false;
+
+    if (facts.accumulator != 0) {
+        const name = soleAccumulatorName(selector) orelse return false;
+        if (try valueIsLiveAfterCurrent(selector, name)) return false;
+    }
+    for (facts.scalar, 0..) |count, i| {
+        if (count == 0) continue;
+        if (count != 1) return false;
+        const name = selector.last_scalar_names[i] orelse return false;
+        if (try valueIsLiveAfterCurrent(selector, name)) return false;
+    }
+    return true;
+}
+
 fn liveRegisterValueName(selector: *const ComposedBlockSelector) !?[]const u8 {
     if (selector.address_dependencies.count() == 0) {
         if (selector.physical_binding_facts.allRegistersEmpty()) return null;
+        if (try boundaryRegistersAreKnownDead(selector)) return null;
         var it = selector.values.iterator();
         while (it.next()) |entry| {
             if (isBoundaryRegisterLocation(entry.value_ptr.loc) and try valueIsLiveAfterCurrent(selector, entry.key_ptr.*))

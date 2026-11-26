@@ -12,6 +12,167 @@ const selector_cfg = @import("composed_selector_cfg.zig");
 const selector_frame = @import("composed_selector_frame.zig");
 const selector_memory = @import("composed_selector_memory.zig");
 
+test "physical boundary checks every dead witness after either transaction restores the bindings" {
+    const a = std.testing.allocator;
+    const phi_loc = ValueLoc{ .scratch64 = .r8 };
+    const table = ValueLoc{ .readonly_table_ptr = .{
+        .storage = .{ .reg = .r9 },
+        .symbol = "@table",
+        .shape = @import("../constant_table.zig").Description.i16_128,
+    } };
+    inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Transaction| {
+        var machine = MachineFunction.init("mixed-dead", .{ .int = 64 });
+        defer machine.deinit(a);
+        var sel = ComposedBlockSelector.init(a, &machine);
+        defer sel.deinit();
+        selector_state.beginPhysicalBindingFacts(&sel);
+        sel.value_snapshot = .ready;
+        sel.stack_frame_bytes = 64;
+        sel.current_position = 5;
+        var plan = SelectorAllocationPlan.init(a);
+        defer plan.deinit();
+        sel.allocation_plan = &plan;
+        try selector_state.bindValueLoc(&sel, "acc", .rax);
+        try selector_state.bindValueLoc(&sel, "phi", phi_loc);
+        try selector_state.bindValueLoc(&sel, "table", table);
+        try sel.phi_results.put("phi", {});
+        try sel.phi_destinations.put("phi", phi_loc);
+        try plan.interval_ends.put("acc", 4);
+        try plan.interval_ends.put("phi", 5);
+        try plan.interval_ends.put("table", 5);
+
+        var tx = try Transaction.begin(&sel);
+        defer tx.deinit();
+        try std.testing.expect(selector_state.removeValueBinding(&sel, "phi"));
+        try selector_state.bindValueLoc(&sel, "acc", .{ .spill64 = .slot8 });
+        try selector_state.bindValueLoc(&sel, "table", .{ .arg64 = .rdi });
+        try tx.rollback();
+        try selector_state.spillLiveValuesForCfgBoundary(&sel);
+        try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+        try std.testing.expect(sel.values.get("acc").?.loc == .rax);
+        try std.testing.expectEqualDeep(table, sel.values.get("table").?.loc);
+        try std.testing.expectEqualDeep(phi_loc, sel.phi_destinations.get("phi").?);
+
+        // Missing interval ends are live even when all other witnesses are dead.
+        try std.testing.expect(plan.interval_ends.remove("phi"));
+        try selector_state.spillLiveValuesForCfgBoundary(&sel);
+        try std.testing.expectEqual(@as(usize, 1), machine.instructions.items.len);
+        try std.testing.expect(sel.values.get("phi").?.loc == .spill64);
+        try std.testing.expectEqualDeep(sel.values.get("phi").?.loc, sel.phi_destinations.get("phi").?);
+    }
+}
+
+test "physical boundary preserves a live alias when the last witness is dead or missing" {
+    const a = std.testing.allocator;
+    for ([_]ValueLoc{ .rax, .{ .scratch64 = .r9 } }) |loc| {
+        for ([_]bool{ false, true }) |remove_last| {
+            var machine = MachineFunction.init("alias-boundary", .{ .int = 64 });
+            defer machine.deinit(a);
+            var sel = ComposedBlockSelector.init(a, &machine);
+            defer sel.deinit();
+            selector_state.beginPhysicalBindingFacts(&sel);
+            var plan = SelectorAllocationPlan.init(a);
+            defer plan.deinit();
+            sel.allocation_plan = &plan;
+            sel.current_position = 3;
+            sel.stack_frame_bytes = 64;
+            try selector_state.bindValueLoc(&sel, "dead", .{ .arg64 = .r8 });
+            try selector_state.bindValueLoc(&sel, "live", loc);
+            try selector_state.bindValueLoc(&sel, "last", loc);
+            try plan.interval_ends.put("dead", 3);
+            try plan.interval_ends.put("live", 4);
+            try plan.interval_ends.put("last", 2);
+            if (remove_last) try std.testing.expect(selector_state.removeValueBinding(&sel, "last"));
+            try selector_state.spillLiveValuesForCfgBoundary(&sel);
+            try std.testing.expectEqual(@as(usize, 1), machine.instructions.items.len);
+            try std.testing.expect(sel.values.get("live").?.loc == .spill64);
+            try std.testing.expectEqualDeep(ValueLoc{ .arg64 = .r8 }, sel.values.get("dead").?.loc);
+            if (!remove_last) try std.testing.expectEqualDeep(loc, sel.values.get("last").?.loc);
+        }
+    }
+}
+
+test "physical boundary falls back when dead scalar witnesses coexist with a live pair or XMM" {
+    const a = std.testing.allocator;
+    for ([_]ValueLoc{ .{ .arg128 = .{ .lo = .r8, .hi = .r9 } }, .{ .xmm = .{ .reg = .xmm7, .bits = 64 } } }) |live| {
+        var machine = MachineFunction.init("mixed-fallback", .{ .int = 64 });
+        defer machine.deinit(a);
+        var sel = ComposedBlockSelector.init(a, &machine);
+        defer sel.deinit();
+        selector_state.beginPhysicalBindingFacts(&sel);
+        var plan = SelectorAllocationPlan.init(a);
+        defer plan.deinit();
+        sel.allocation_plan = &plan;
+        sel.stack_frame_bytes = 64;
+        try selector_state.bindValueLoc(&sel, "scalar", .{ .scratch64 = .rdi });
+        try selector_state.bindValueLoc(&sel, "acc", .eax);
+        try selector_state.bindValueLoc(&sel, "live", live);
+        try plan.interval_ends.put("scalar", sel.current_position);
+        try plan.interval_ends.put("acc", sel.current_position);
+        try selector_state.spillLiveValuesForCfgBoundary(&sel);
+        const stored = sel.values.get("live").?.loc;
+        try std.testing.expect(if (live == .arg128) stored == .spill128 else stored == .spill_fp);
+        try std.testing.expectEqualDeep(ValueLoc{ .scratch64 = .rdi }, sel.values.get("scalar").?.loc);
+        try std.testing.expect(sel.values.get("acc").?.loc == .eax);
+    }
+}
+
+test "accumulator commit readiness preserves raw reused names, conflicts and restored bindings" {
+    const a = std.testing.allocator;
+    const Case = enum { reused, reused_rax, extra_alias, absent, displaced, no_reuse, empty };
+    const cases = [_]Case{ .reused, .reused_rax, .extra_alias, .absent, .displaced, .no_reuse, .empty };
+    for ([_]bool{ false, true }) |tracked| {
+        for (cases) |scenario| {
+            var machine = MachineFunction.init("commit-readiness", .{ .int = 64 });
+            defer machine.deinit(a);
+            var sel = ComposedBlockSelector.init(a, &machine);
+            defer sel.deinit();
+            if (tracked) selector_state.beginPhysicalBindingFacts(&sel);
+            var stored = "held".*;
+            var query = stored;
+            const has_reuse = scenario != .no_reuse and scenario != .empty;
+            if (has_reuse) try selector_state.bindValueLoc(&sel, &stored, if (scenario == .reused_rax) .rax else .eax);
+
+            var tx = try selector_state.AccumulatorDefinitionTransaction.begin(&sel);
+            defer tx.deinit();
+            try std.testing.expect(try tx.prepare(.preserve, if (has_reuse) .{ .reuse_source = &query } else .spill_live) == null);
+            try tx.define("result", selector_state.AccumulatorDefinition.fullRax());
+            switch (scenario) {
+                .reused => {
+                    // A nested value-use rollback restores the only EAX binding.
+                    var nested = try @import("composed_selector_value_use_transaction.zig").ValueUseTransaction.begin(&sel);
+                    defer nested.deinit();
+                    try std.testing.expect(selector_state.removeValueBinding(&sel, &stored));
+                    try selector_state.bindValueLoc(&sel, "other", .rax);
+                    try nested.rollback();
+                    try std.testing.expect(sel.values.getKey(&query).?.ptr == stored[0..].ptr);
+                },
+                .absent => {
+                    try std.testing.expect(selector_state.removeValueBinding(&sel, &stored));
+                    try selector_state.bindValueLoc(&sel, "other", .rax);
+                },
+                .displaced => {
+                    try selector_state.bindValueLoc(&sel, &stored, .{ .scratch64 = .r8 });
+                    try selector_state.bindValueLoc(&sel, "other", .rax);
+                },
+                .extra_alias => try selector_state.bindValueLoc(&sel, "\"held\"", .rax),
+                .no_reuse => try selector_state.bindValueLoc(&sel, "other", .rax),
+                .reused_rax, .empty => {},
+            }
+            if (scenario == .reused or scenario == .reused_rax or scenario == .empty) {
+                try tx.commit();
+                try std.testing.expect(sel.values.get("result").?.loc == .rax);
+            } else {
+                try std.testing.expectError(error.AccumulatorAliasConflict, tx.commit());
+                try std.testing.expect(!sel.values.contains("result"));
+                try std.testing.expect(!sel.values.contains("other"));
+                if (has_reuse) try std.testing.expect(sel.values.get(&query).?.loc == .eax);
+                if (tracked) try std.testing.expectEqual(@as(usize, @intFromBool(has_reuse)), sel.physical_binding_facts.accumulator);
+            }
+        }
+    }
+}
+
 test "pure scalar register lookup preserves canonical key, aliases, ignored names and table storage" {
     const a = std.testing.allocator;
     for ([_]bool{ false, true }) |tracked| {
@@ -1110,6 +1271,140 @@ fn journalKey(storage: []u8, prefix: []const u8, slot: usize, mask: usize) ![]co
     }
 }
 
+test "deferred overwrite restores the original binding in bucket order for both owners" {
+    inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Transaction| {
+        for (0..3) |index| {
+            for ([_]bool{ false, true }) |insert| {
+                const a = std.testing.allocator;
+                var machine = MachineFunction.init("overwrite-order", .{ .int = 64 });
+                defer machine.deinit(a);
+                var sel = ComposedBlockSelector.init(a, &machine);
+                defer sel.deinit();
+                selector_state.beginPhysicalBindingFacts(&sel);
+                sel.value_snapshot = .ready;
+                try sel.values.ensureTotalCapacity(8);
+                var storage: [5][32]u8 = undefined;
+                const mask = sel.values.capacity() - 1;
+                var original: [3]selector_types.ValueSnapshotEntry = undefined;
+                for (&original, 0..) |*saved, i| {
+                    const key = try journalKey(&storage[i], "key", i * 2 + 1, mask);
+                    try selector_state.bindValueLoc(&sel, key, .rax);
+                    saved.* = .{ .name = key, .binding = sel.values.get(key).? };
+                }
+                const facts = sel.physical_binding_facts;
+                const old = original[index];
+                const equal_name = storage[3][0..old.name.len];
+                @memcpy(equal_name, old.name);
+                const entry = sel.values.getEntry(old.name).?;
+                var tx = try Transaction.begin(&sel);
+                defer tx.deinit();
+                try selector_state.bindValueLoc(&sel, equal_name, .eax);
+                try std.testing.expectEqual(@intFromPtr(entry.key_ptr), sel.value_snapshot.pending.original_key_slot.?);
+                try std.testing.expect(sel.value_snapshot.pending.inserted == null);
+                try std.testing.expect(sel.values.getEntry(equal_name).?.key_ptr.*.ptr == old.name.ptr);
+                try std.testing.expectEqual(ValueLoc.eax, sel.values.get(equal_name).?.loc);
+                if (insert) {
+                    const key = try journalKey(&storage[4], "fresh", 0, mask);
+                    try selector_state.bindValueLoc(&sel, key, .{ .scratch64 = .r8 });
+                    try std.testing.expect(sel.value_snapshot.pending.inserted.?.ptr == key.ptr);
+                }
+                try tx.rollback();
+                const snapshot = if (Transaction == ValueTransaction) tx.snapshot.values else tx.values;
+                var restored = sel.values.iterator();
+                for (original, snapshot) |expected, saved| {
+                    const actual = restored.next().?;
+                    try std.testing.expect(expected.name.ptr == saved.name.ptr and expected.name.ptr == actual.key_ptr.*.ptr);
+                    try std.testing.expectEqualDeep(expected.binding, saved.binding);
+                    try std.testing.expectEqualDeep(expected.binding, actual.value_ptr.*);
+                }
+                try std.testing.expect(restored.next() == null);
+                try std.testing.expectEqualDeep(facts, sel.physical_binding_facts);
+            }
+        }
+    }
+}
+
+test "deferred overwrite materializes before conflicting writes and foreign restore" {
+    inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Outer| {
+        const Inner = if (Outer == ValueTransaction) selector_state.AccumulatorDefinitionTransaction else ValueTransaction;
+        const Action = enum { write_again, remove, insert_then_overwrite_new, insert_then_overwrite_original, second_insert, nested };
+        for (std.enums.values(Action)) |action| {
+            const a = std.testing.allocator;
+            var machine = MachineFunction.init("overwrite-conflict", .{ .int = 64 });
+            defer machine.deinit(a);
+            var sel = ComposedBlockSelector.init(a, &machine);
+            defer sel.deinit();
+            sel.value_snapshot = .ready;
+            try sel.values.ensureTotalCapacity(8);
+            try selector_state.bindValueLoc(&sel, "old", .rax);
+            {
+                var outer = try Outer.begin(&sel);
+                defer outer.deinit();
+                if (action == .insert_then_overwrite_new or action == .insert_then_overwrite_original) {
+                    try selector_state.bindValueLoc(&sel, "new", .eax);
+                    try selector_state.bindValueLoc(&sel, if (action == .insert_then_overwrite_new) "new" else "old", .{ .scratch64 = .r8 });
+                } else {
+                    try selector_state.bindValueLoc(&sel, "old", .eax);
+                    try std.testing.expect(sel.value_snapshot == .pending);
+                    switch (action) {
+                        .write_again => try selector_state.bindValueLoc(&sel, "old", .{ .scratch64 = .r8 }),
+                        .remove => try std.testing.expect(selector_state.removeValueBinding(&sel, "old")),
+                        .second_insert => {
+                            try selector_state.bindValueLoc(&sel, "new", .eax);
+                            try selector_state.bindValueLoc(&sel, "other", .rax);
+                        },
+                        .nested => {
+                            var inner = try Inner.begin(&sel);
+                            defer inner.deinit();
+                            try selector_state.bindValueLoc(&sel, "old", .{ .scratch64 = .r8 });
+                            try outer.rollback();
+                            try std.testing.expectEqual(ValueLoc.rax, sel.values.get("old").?.loc);
+                            try inner.rollback();
+                            try std.testing.expectEqual(ValueLoc.eax, sel.values.get("old").?.loc);
+                        },
+                        .insert_then_overwrite_new, .insert_then_overwrite_original => unreachable,
+                    }
+                }
+                try std.testing.expect(sel.value_snapshot == .ready);
+            }
+            try std.testing.expectEqual(@as(usize, 1), sel.values.count());
+            const expected: ValueLoc = if (action == .nested) .eax else .rax;
+            try std.testing.expectEqual(expected, sel.values.get("old").?.loc);
+        }
+    }
+}
+
+test "deferred overwrite flushes before a full map reserve fails" {
+    inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Transaction| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+        const a = failing.allocator();
+        var machine = MachineFunction.init("overwrite-reserve", .{ .int = 64 });
+        defer machine.deinit(a);
+        var sel = ComposedBlockSelector.init(a, &machine);
+        defer sel.deinit();
+        sel.value_snapshot = .ready;
+        try selector_state.bindValueLoc(&sel, "old", .rax);
+        var storage: [32][8]u8 = undefined;
+        var i: usize = 0;
+        while (sel.values.unmanaged.available > 1) : (i += 1) {
+            try selector_state.bindValueLoc(&sel, try std.fmt.bufPrint(&storage[i], "{d}", .{i}), .rax);
+        }
+        var tx = try Transaction.begin(&sel);
+        defer tx.deinit();
+        try selector_state.bindValueLoc(&sel, "old", .eax);
+        try selector_state.bindValueLoc(&sel, "new", .eax);
+        try std.testing.expect(sel.value_snapshot == .pending and sel.values.unmanaged.available == 0);
+        failing.fail_index = failing.alloc_index;
+        try std.testing.expectError(error.OutOfMemory, selector_state.bindValueLoc(&sel, "old", .rax));
+        failing.fail_index = std.math.maxInt(usize);
+        try std.testing.expect(sel.value_snapshot == .ready);
+        try std.testing.expectEqual(ValueLoc.eax, sel.values.get("old").?.loc);
+        try tx.rollback();
+        try std.testing.expectEqual(ValueLoc.rax, sel.values.get("old").?.loc);
+        try std.testing.expect(!sel.values.contains("new"));
+    }
+}
+
 test "deferred removal restores original key backing and bucket order for both transaction owners" {
     inline for (.{ ValueTransaction, selector_state.AccumulatorDefinitionTransaction }) |Transaction| {
         for (0..3) |removed_index| {
@@ -1143,7 +1438,7 @@ test "deferred removal restores original key backing and bucket order for both t
                 var tx = try Transaction.begin(&sel);
                 defer tx.deinit();
                 try std.testing.expect(selector_state.removeValueBinding(&sel, alias));
-                try std.testing.expectEqual(slot, sel.value_snapshot.pending.removed_key_slot.?);
+                try std.testing.expectEqual(slot, sel.value_snapshot.pending.original_key_slot.?);
                 if (replacement != .none) {
                     const key = switch (replacement) {
                         .distinct_slot => try journalKey(&storage[3], "next", 7, mask),

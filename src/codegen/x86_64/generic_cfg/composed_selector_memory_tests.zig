@@ -1562,3 +1562,45 @@ fn findLeaPc32Offset(code: []const u8) ?usize {
     }
     return null;
 }
+
+test "byte pointer GEP releases the transaction on an out-of-range offset and reuses the selector" {
+    const a = std.testing.allocator;
+    var machine = MachineFunction.init("byte-gep-cleanup", .ptr);
+    defer machine.deinit(a);
+    var plan = SelectorAllocationPlan.init(a);
+    defer plan.deinit();
+    try plan.interval_ends.put("base", 10);
+    try plan.interval_ends.put("result", 10);
+    var selector = ComposedBlockSelector.init(a, &machine);
+    defer selector.deinit();
+    selector.allocation_plan = &plan;
+    selector.value_snapshot = .ready;
+    selector_state.beginPhysicalBindingFacts(&selector);
+    try selector_state.bindValueLoc(&selector, "base", .{ .arg64 = .rdi });
+    const binding = selector.values.get("base").?;
+    const next_vreg = selector.next_virtual_reg;
+    var indices = [_]ir.GepIndex{.{ .ty = .{ .int = 64 }, .value = .{ .int = @as(i128, std.math.maxInt(i32)) + 1 } }};
+    const gep: ir.GepInst = .{
+        .source_ty = .{ .int = 8 },
+        .ptr = .{ .named = "base" },
+        .indices = .fromOwnedSlice(&indices),
+    };
+
+    const refusal = (try selector_memory.lowerBytePointerGep(&selector, "result", gep)).?;
+    try std.testing.expectEqualStrings("composed-block-gep-index-range", refusal.detail());
+    try std.testing.expectEqual(@as(usize, 0), machine.instructions.items.len);
+    try std.testing.expectEqual(binding, selector.values.get("base").?);
+    try std.testing.expect(!selector.values.contains("result"));
+    try std.testing.expectEqual(next_vreg, selector.next_virtual_reg);
+    try std.testing.expect(selector.value_snapshot == .ready);
+    const buffers = selector.value_snapshot_buffers.buffers.items;
+    try std.testing.expectEqual(@as(usize, 1), buffers.len);
+    try std.testing.expect(!buffers[0].in_use);
+
+    indices[0].value = .{ .int = 4 };
+    try std.testing.expect((try selector_memory.lowerBytePointerGep(&selector, "result", gep)) == null);
+    try std.testing.expect(selector.values.contains("result"));
+    try std.testing.expect(machine.instructions.items.len > 0);
+    try std.testing.expect(selector.value_snapshot == .ready);
+    for (selector.value_snapshot_buffers.buffers.items) |buffer| try std.testing.expect(!buffer.in_use);
+}

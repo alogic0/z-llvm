@@ -1151,7 +1151,8 @@ pub fn lowerBytePointerGep(selector: *ComposedBlockSelector, result_name: []cons
     // The value-use authority validates the current frame object's extent
     // before emitting, as well as owning pointer materialization and clobbers.
 
-    var transaction = try ValueUseTransaction.begin(selector);
+    var pending_transaction = ValueUseTransaction.begin(selector);
+    const transaction = if (pending_transaction) |*value| value else |err| return err;
     defer transaction.deinit();
     const action_offset: ValueUseTransaction.AddressOffset = switch (index.value) {
         .int => |int| .{ .constant = std.math.cast(i32, int) orelse return .{ .no_emitter = "composed-block-gep-index-range" } },
@@ -1160,7 +1161,7 @@ pub fn lowerBytePointerGep(selector: *ComposedBlockSelector, result_name: []cons
                 return .{ .unsupported_value = "composed-block-gep-dynamic-index" };
             if (index_class != .gpr64) return .{ .unsupported_value = "composed-block-gep-dynamic-index" };
             const handle = registerValueUseSource(
-                &transaction,
+                transaction,
                 index.value,
                 .{ .int = 64 },
                 .gpr64,
@@ -1171,7 +1172,7 @@ pub fn lowerBytePointerGep(selector: *ComposedBlockSelector, result_name: []cons
         .fp, .undef, .poison, .null_value, .zero_initializer, .vector, .constant_expr => return .{ .unsupported_value = "composed-block-gep-dynamic-index" },
     };
     const action = try registerValueUseAction(
-        &transaction,
+        transaction,
         gep.ptr,
         .ptr,
         base_use.class,
@@ -1181,7 +1182,7 @@ pub fn lowerBytePointerGep(selector: *ComposedBlockSelector, result_name: []cons
             .offset = action_offset,
         } },
     );
-    executeValueUseAction(&transaction, action) catch |err| return switch (err) {
+    executeValueUseAction(transaction, action) catch |err| return switch (err) {
         error.ValueUseAddressOffsetOutOfRange => if (gep.ptr == .named and selector.readonly_pointer_params.contains(gep.ptr.named))
             .{ .no_emitter = "composed-block-gep-readonly-table-offset" }
         else

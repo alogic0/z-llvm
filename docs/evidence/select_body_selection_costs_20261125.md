@@ -1,5 +1,142 @@
 # Compile time for the saved Select.body
 
+## Original compiler and final compiler
+
+Across the two orders, whole-function selection time fell 84.09% and block-lowering time fell 89.95%. Each row is a fresh CPU-pinned process. The elapsed column ends after the single-function relocatable ELF has been flushed. Peak RSS covers the process.
+
+| Pair | Compiler | Selection | Block lowering | Elapsed through ELF | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Original `2b63fc33` | 42.885 s | 25.693 s | 43.829 s | 4908228 KiB |
+| 1 | Final | 6.844 s | 2.635 s | 6.857 s | 4142380 KiB |
+| 2 | Final | 6.806 s | 2.541 s | 6.825 s | 4142380 KiB |
+| 2 | Original `2b63fc33` | 42.925 s | 25.824 s | 43.785 s | 4908192 KiB |
+
+Each process uses the complete saved module context and selects `codegen.aarch64.Select.body` through the x86_64 backend. The measured selection interval starts at selector entry and ends before writing the single-function relocatable ELF. The run also records elapsed time through the ELF flush and process peak RSS. Every accepted compiler emits the same 202,927 machine instructions, 8,375 labels, 8,877,621-byte machine snapshot and 1,427,792-byte ELF. The comparison checks the complete live outputs, selected owner, semantic counters and eight ordered outcomes, including the partial refusals and final success.
+
+The performance claim applies to this saved function and compiler configuration. The integrated suites exercise programs and distribution rows for correctness. Total cold compilation time for z_llvm or Zig remains unmeasured.
+
+The cumulative baseline is `2b63fc33`, which already includes the word-truncation index and the earlier CFG liveness improvements. Its matched comparison covers the compiler changes after that commit. Earlier historical selection times are available in their respective per-change reports.
+
+The final comparison used the original and accepted ordinary executables in baseline–candidate, candidate–baseline order. Each role's allocation records matched its own earlier verified replay. The machine snapshot SHA-256 was `a127573ba03e922afc12cbacf16669938de9ea6f50b964071f796485e906615f` and the ELF SHA-256 was `3d92be35dfbb863ef5c18558a56d58bce0708efe1a724e7727190b9ffc69628d`. The four raw clocks and live byte comparisons are in `local-state/validations/select-body-selection-series-20261125/batch-01/timing-01`. A post-run reporting command required a jqz syntax correction. The corrected reader used the same four retained results.
+
+## Validation
+
+The final private source archives reproduced the nine admitted patches on top of `dd083f72`. The core and serial gates checked the same compiler and test trees as the final hardware profile. The final group passed 2,549 unit tests in each of Debug and ReleaseFast, 77 structural checks, 38 captured-object cases and 27 executable cases.
+
+The standalone ABI differential used the 44,829,496-byte ReleaseFast CLI with SHA-256 `58f865c7c04056a2e6425ebc3e5619d7c7aef7e6791199d674476115773f326b`. All 60 reference and candidate stdout pairs matched, all 120 stderr streams were empty, and all 30 function/mode matches and seven negative controls passed. The stage authenticated the pinned upstream source and stage4 emitter.
+
+All 17 serial distribution gates passed. Fresh exports in ReleaseFast, ReleaseSafe and ReleaseSmall each lowered 100 functions, emitted and linked 100 objects, and passed 12 execution checks. All 237 native canary populations matched their registry across the three modes and both local routes. The six small unchanged Zig programs passed in each mode. The migration program passed 87 matched executions and 603 negative controls, the JSON input program passed 138 executions and 552 controls, and the breadth suite passed 22,788 observations and 54 controls. The upstream C cases matched all six reference and six local executions, including 66 native calls. The private source and install mounts preserved the shared compiler installation, emitter and upstream checkout.
+
+The final source and gate records are under `local-state/validations/select-body-seed-and-operand-stack-20261125/batch-01`. The serial run, direct timing, hardware profiles and storage index are under `local-state/validations/select-body-selection-series-20261125/batch-01`.
+
+## Remaining selection costs
+
+The final selection-only hardware window on the admitted type-proof source lasted 6.900079128 seconds and recorded 24,499,260,586 user cycles across 1,360 samples, with zero lost samples. The sample matched the ordinary compiler across 26 source deltas, both emitted products, owners, semantic counters and the eight ordered attempts. Sample weights describe where this run spent cycles. The separate paired runs supply the performance comparisons.
+
+- Memory copies accounted for 16.21% of sampled cycles across 268 samples. A 149,761-byte transaction-domain transfer remained visible. Writing the active prefix into the enclosing destination had left a full aggregate move in the generated code. A separate empty-domain constructor emitted a 149,761-byte memset in both constructors and a subsequent full memcpy in the value transaction. The GEP caller's successful copy removal was already present. Other large transfers came from distinct call sites, including a load and a scalar cast where the tested change still moved the enclosing aggregate.
+- SSA outgoing-set insertion accounted for 1.377 billion cycles at two source lines. The four-solve replay had already skipped 8,225,934 repeated deliveries. It retained 3,975,183 fresh insertions, 151,152 other nonfull duplicates and 3,536 full-table duplicates. Skipping the full-table operation can change growth and allocation-failure behavior. The remaining duplicate count limits the scope for extending the same shortcut.
+- Frame-home interval extension took 6.25% self. The changed-successor join had passed the complete solver checks and failed the eight-run whole-selection rule. The global lookup and narrow-ABI return checks accounted for 3.51% and 2.71% inclusive. Each also had a focused candidate and two timing blocks. Word-pair temporary naming took 1.20% self after its separate index trial had failed qualification.
+- Four additional type-related passes together took 91–94 ms in the two ordinary candidate runs. That is a ceiling on their complete cost. Extending a type guard requires establishing all the original triggers for each pass, including scalar intrinsics and aggregate or attribute spellings.
+
+This closed the series on the type-proof compiler. The fresh rank and completed trials supplied no further specific change with evidence for a reproducible whole-selection gain on this input. The hardware evidence is under `select-body-selection-series-20261125/batch-01/post-wave-07` in the local validation records.
+
+## Incoming liveness, commit readiness and byte-pointer lowering
+
+The SSA solver now keeps each block’s initial incoming names, the outgoing set and a count. A propagated name that survives the block’s definitions adds to the count on its first outgoing insertion unless the initial incoming set already contains it. Enumerating the initial keys first preserves the original backing when equal spellings come from different buffers. The four saved solves reproduced every incoming and outgoing set, all pressure summaries and 3,984,809 canonical incoming-key pointers. The ordinary four-solve totals fell from 1.005 and 0.923 seconds to 0.621 and 0.625 seconds. The two complete selection runs saved 1.172 and 0.683 seconds, and peak RSS fell by 145 and 144 MiB. [SSA planner](../../src/codegen/x86_64/generic_cfg/stage2_planning.zig)
+
+The accumulator commit check scanned 48,555,414 value bindings across 1,722 calls where one tracked binding occupied the accumulator and its canonical name matched the reused value. Checking the canonical map entry saved 172 and 217 ms of selection against an 83 ms same-compiler spread. The original scan still handles manual selectors and multiple aliases. A separate byte-pointer GEP change keeps its transaction in the constructor’s original success payload through execution and cleanup. Disassembly verified that the caller’s 269,952-byte copy disappeared on both constant and dynamic paths. The whole selection saved 157 and 251 ms against a 115 ms spread. [Selector state](../../src/codegen/x86_64/generic_cfg/composed_selector_state.zig) · [Byte-pointer GEP](../../src/codegen/x86_64/generic_cfg/composed_selector_memory.zig)
+
+## Word-pair operand validation
+
+On the only attempt that rewrites word pairs, the original validator traversed 51,361 instructions and 8,365 terminators once for each of 100 named pair values. Of 5,972,600 membership queries, 230 matched. The outer loop took 512 ms inside a 790 ms rewrite pass. The admitted implementation visits each instruction’s and terminator’s named operands once and looks up matching names in the pass’s existing pair-value map. The public name-membership helpers keep their existing behavior. [Word-pair legalizer](../../src/codegen/x86_64/generic_cfg/word_pair_values.zig)
+
+The first timing block reduced that pass by 493 and 454 ms. All runs removed 4,839,200 allocations and 774,326,400 allocated bytes. Whole-selection savings averaged 635 ms with the baseline first and 452 ms with the candidate first over the two blocks, both above the 390 ms threshold. All eight runs matched the same machine and ELF bytes, owners, semantic counters and ordered refusals. An earlier preflight stopped before running either compiler. The completed comparisons verified both executable identities and compared private source copies before and after reapplying the profiling patch.
+
+Three other candidates improved individual pass costs. They each received the same four-process comparison and one reversed confirmation. None passed the whole-selection rule.
+
+| Retired candidate | Observed effect | Pooled selection savings, baseline first / candidate first | Required spread |
+| --- | --- | ---: | ---: |
+| Single-spelling operand visitor | Removed 4,839,200 allocations while retaining the 100 function traversals | +135 / −23 ms | 238 ms |
+| Named-definition table index | Saved 228–233 ms across three passes in the first block and added 3.65–3.84 MiB peak RSS | +325 / +45 ms | 352 ms |
+| Lazy read-only offset output | Six unchanged passes used 73 allocations instead of 36,686 and peak RSS fell about 218 MiB | +599 / −120 ms | 985 ms |
+
+Later trials used the actual accepted predecessor after each retirement. The per-process clocks and identities are in the `select-body-{seed-liveness,operand-membership,commit-readiness,named-definition-index,readonly-candidates,transaction-return,word-pair-validation}-20261125` families under `local-state/validations/`.
+
+## Register liveness at control-flow and call boundaries
+
+When the selector crosses a control-flow edge, it can prove that no tracked register needs spilling if every occupied register has a known binding and each of those bindings is dead. On the saved function this covered 1,082 searches with multiple bindings and 986 with one binding. The original searches visited 64,021,323 slots and took 278.505 ms. A live binding, missing witness, alias, pair, XMM value or populated dependency table retains the original ordered scan. Tests exercise those paths and both transaction restores. Whole-function selection fell from 7.929 to 7.663 seconds with the baseline first and from 8.110 to 7.609 seconds with the candidate first. Both gains exceeded the 181 ms within-compiler spread. Peak RSS rose 88 and 100 KiB. [Boundary spill logic](../../src/codegen/x86_64/generic_cfg/composed_selector_state.zig)
+
+The caller-clobber collector can use the original map entry when exactly one known binding occupies EAX or RAX. It still evaluates that binding's inclusive liveness, appends the live alias through the same fallible operation and performs spills in the original order. In the original-loop census, 811 such calls inspected 25,494,427 entries and appended 130 live aliases. The other 33 occupied calls lacked a sole known key and retain the ordered scan. Tests cover both widths, both transaction restores, populated dependencies, alias preference and allocation failure. The two whole-function comparisons saved 259 and 210 ms against a 147 ms spread. Block lowering saved 207 and 180 ms, and peak RSS fell 132 and 128 KiB. [Caller spill logic](../../src/codegen/x86_64/generic_cfg/composed_selector_state.zig)
+
+## Outgoing SSA liveness and transaction overwrites
+
+Across four SSA solves, 8,225,934 outgoing-set lookups delivered the same original seed to a destination for a second time while its hash table still had insertion capacity. The planner uses a bit per seed and multi-successor destination to detect those repeats. A first delivery still performs the map operation. A full table also performs it, preserving growth, failure behavior and iteration order. The optional index has a 4 MiB budget and the ordinary worklist handles larger cases and allocation failure. Tests cover distinct equal-spelling keys, a full table and partial index allocation failure. [SSA planner](../../src/codegen/x86_64/generic_cfg/stage2_planning.zig)
+
+The exact replay compared every incoming and outgoing set, every first stored key, outgoing-map capacity and iteration order, and all four register-pressure summaries. With the original compiler first the four solves fell from 792.809 to 612.482 ms. In the reverse order they fell from 788.470 to 601.899 ms. Whole selection saved 53.721 and 96.906 ms against a 41.067 ms spread, a 0.95% reduction across the two pairs. Peak RSS fell 1,020 and 1,008 KiB. Actual index storage ranged from 2.57 to 3.81 MB per solve and pending entries shrank from 16 to 4 bytes. These are allocation capacities within the solver. The RSS figures measure each entire process.
+
+A transaction that first overwrites one original value binding now retains the original canonical entry in its existing snapshot buffer. If the transaction rolls back, reconstruction restores that entry at its previous slot and skips any later new binding. Further original changes, growth, nested transactions and foreign restores retain the prior materialization behavior. The observed historical scope contained 644 clean commits with one original overwrite and at most one subsequent insertion. The 167 ms copy time for their seven observation groups also includes two transactions that overwrote twice. Focused tests cover first, middle and last slots, equal spelling with different backing, both transaction owners, full tables and allocation failure.
+
+Against the admitted outgoing-liveness compiler, the candidate reduced selection from 7.659 to 7.237 seconds and from 7.664 to 7.220 seconds. The 422 and 444 ms gains exceeded the 17 ms same-compiler spread. Block lowering saved 175 and 337 ms. Peak RSS rose 768 and 760 KiB. The first focused build stopped on an ambiguous expected union type in a test. Typing the expected value explicitly preserved both production files, and all 12 named tests passed in Debug and ReleaseFast. [Value journal](../../src/codegen/x86_64/generic_cfg/composed_selector_state.zig)
+
+## Shared type checks, global lookup and narrow ABI
+
+A complete negative limb-integer scan can also establish the absence of vector and floating types for the rest of that optional-legalization invocation. The selector uses this proof for the binary128, floating-payload and integer-vector passes. An incomplete scan, opaque operand or potentially matching type takes the original path. Each pass still records its attempt in the original order. Fifteen focused tests passed in each of Debug and ReleaseFast, including positive rewrites, opaque calls and allocation failures. [Optional legalization](../../src/codegen/x86_64/generic_cfg/optional_legalization.zig)
+
+Across the 63 attempts in each ordinary replay, those three passes took 380.0 and 378.5 ms on the baseline, and 5.0 and 7.0 microseconds on the candidate. Collecting the extra type information increased the donor scan by 5.2 and 2.9 ms. Whole selection fell from 7.213 to 6.898 seconds and from 7.386 to 6.863 seconds. Both gains exceeded the 173 ms within-compiler spread. Peak RSS fell by 520 and 92 KiB. The eight ordered outcomes and the full machine and ELF outputs matched.
+
+The original global lookup made 1,662 raw-spelling searches in the same 48,817-entry table. Repeated spellings accounted for 1,393 searches, 44,453,746 table visits and 220.344 ms in the instrumented run. A per-invocation memo of first raw exact hits preserved emitted bytes and all ordered retry outcomes in eight ordinary runs. Its baseline-first and candidate-first whole-selection savings averaged 312.668 and 103.869 ms across both blocks. Each fell below the 346.539 ms largest within-block spread. The global memo was retired. The narrow-ABI trial used the admitted type-proof compiler as its predecessor.
+
+Two of the ten narrow-integer ABI passes rewrote the function. Their original detection scans continued for 50.959 ms after the first positive answer. Emission spent another 74.559 ms repeating a return-policy check on the same original calls. The trial stopped each pure detection scan at its first match and carried the return policy into emission. All 19 focused tests passed in Debug and ReleaseFast. The four candidate processes spent 83–90 ms on the two rewrites, compared with 182–209 ms in the four matching baseline processes. Every process produced identical machine and ELF bytes. Whole-selection savings averaged 151.158 and 84.193 ms by order, below the 195.289 ms spread. The final source retains the original narrow-ABI implementation.
+
+## Paired timings for the final group
+
+Each candidate runs against its admitted predecessor. The comparison repeats once in reverse order when the first block is inconclusive. For a repeated comparison, each order must save more on average than the largest within-role spread from either block. RSS changes are candidate minus baseline.
+
+| Candidate | Run order | Baseline selection | Candidate selection | Saving | Peak RSS change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Derived incoming liveness | Baseline first | 9.277 s | 8.105 s | +1.172 s | -148104 KiB |
+| Derived incoming liveness | Candidate first | 8.766 s | 8.083 s | +0.683 s | -147712 KiB |
+| Operand membership, first block | Baseline first | 8.668 s | 8.555 s | +0.113 s | -8 KiB |
+| Operand membership, first block | Candidate first | 8.588 s | 8.661 s | -0.072 s | -60 KiB |
+| Operand membership, confirmation | Baseline first | 8.748 s | 8.592 s | +0.156 s | -56 KiB |
+| Operand membership, confirmation | Candidate first | 8.855 s | 8.829 s | +0.026 s | +124 KiB |
+| Accumulator commit readiness | Baseline first | 9.098 s | 8.926 s | +0.172 s | +704 KiB |
+| Accumulator commit readiness | Candidate first | 9.060 s | 8.843 s | +0.217 s | +428 KiB |
+| Named definition table, first block | Baseline first | 8.636 s | 8.274 s | +0.362 s | +3924 KiB |
+| Named definition table, first block | Candidate first | 8.537 s | 8.494 s | +0.043 s | +3928 KiB |
+| Named definition table, confirmation | Baseline first | 8.476 s | 8.187 s | +0.289 s | +3744 KiB |
+| Named definition table, confirmation | Candidate first | 8.587 s | 8.539 s | +0.048 s | +3736 KiB |
+| Read-only offset output, first block | Baseline first | 9.347 s | 8.695 s | +0.652 s | -222804 KiB |
+| Read-only offset output, first block | Candidate first | 8.362 s | 8.677 s | -0.315 s | -223584 KiB |
+| Read-only offset output, confirmation | Baseline first | 8.875 s | 8.330 s | +0.545 s | -223316 KiB |
+| Read-only offset output, confirmation | Candidate first | 8.486 s | 8.410 s | +0.076 s | -223308 KiB |
+| GEP transaction return | Baseline first | 9.075 s | 8.918 s | +0.157 s | +492 KiB |
+| GEP transaction return | Candidate first | 9.190 s | 8.939 s | +0.251 s | +500 KiB |
+| Word-pair validation, first block | Baseline first | 9.304 s | 8.714 s | +0.590 s | -480 KiB |
+| Word-pair validation, first block | Candidate first | 8.914 s | 8.846 s | +0.068 s | -556 KiB |
+| Word-pair validation, confirmation | Baseline first | 9.278 s | 8.597 s | +0.680 s | -12 KiB |
+| Word-pair validation, confirmation | Candidate first | 9.404 s | 8.567 s | +0.837 s | +108 KiB |
+| Boundary spill check | Baseline first | 7.929 s | 7.663 s | +0.267 s | +88 KiB |
+| Boundary spill check | Candidate first | 8.110 s | 7.609 s | +0.501 s | +100 KiB |
+| Caller-clobber alias | Baseline first | 8.163 s | 7.904 s | +0.259 s | -132 KiB |
+| Caller-clobber alias | Candidate first | 8.016 s | 7.806 s | +0.210 s | -128 KiB |
+| Outgoing liveness | Baseline first | 7.873 s | 7.819 s | +0.054 s | -1020 KiB |
+| Outgoing liveness | Candidate first | 7.914 s | 7.817 s | +0.097 s | -1008 KiB |
+| Transaction overwrite | Baseline first | 7.659 s | 7.237 s | +0.422 s | +768 KiB |
+| Transaction overwrite | Candidate first | 7.664 s | 7.220 s | +0.444 s | +760 KiB |
+| Shared type proof | Baseline first | 7.213 s | 6.898 s | +0.315 s | -520 KiB |
+| Shared type proof | Candidate first | 7.386 s | 6.863 s | +0.523 s | -92 KiB |
+| Global lookup memo, first block | Baseline first | 7.169 s | 6.660 s | +0.510 s | -244 KiB |
+| Global lookup memo, first block | Candidate first | 6.823 s | 6.745 s | +0.078 s | -228 KiB |
+| Global lookup memo, confirmation | Baseline first | 6.943 s | 6.827 s | +0.116 s | -248 KiB |
+| Global lookup memo, confirmation | Candidate first | 6.838 s | 6.708 s | +0.130 s | -240 KiB |
+| Narrow ABI checks, first block | Baseline first | 6.842 s | 6.728 s | +0.114 s | +308 KiB |
+| Narrow ABI checks, first block | Candidate first | 6.847 s | 6.793 s | +0.054 s | +324 KiB |
+| Narrow ABI checks, confirmation | Baseline first | 7.047 s | 6.859 s | +0.188 s | +304 KiB |
+| Narrow ABI checks, confirmation | Candidate first | 6.851 s | 6.737 s | +0.114 s | +312 KiB |
+
+## Earlier qualification rounds
+
 These experiments measure the x86_64 selector on the original captured module and the complete `codegen.aarch64.Select.body` function. Each change is compared with its immediate predecessor on the same host. Each timing uses a fresh pinned process. The pair order is reversed for the second comparison. Machine instructions, complete ELF bytes, selection owners and all eight ordered retry outcomes are compared before accepting a result. [Earlier GEP conflict measurement](select_body_gep_20261125.md)
 
 ## Scratch-register availability

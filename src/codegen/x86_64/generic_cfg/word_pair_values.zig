@@ -122,6 +122,55 @@ fn freezeOperand(allocator: std.mem.Allocator, function: ir.Function, block: *ir
     return value;
 }
 
+// The operand traversal and the pair map both use raw spellings. Keep the
+// instruction-specific decoded-identity and type checks after that lookup.
+const PairUseCheck = struct {
+    values: *const std.StringHashMap(ir.Type),
+    site: union(enum) {
+        instruction: *const ir.Instruction,
+        terminator: *const ir.Terminator,
+    },
+    returning: bool,
+
+    pub fn put(check: PairUseCheck, name: []const u8, _: void) error{UnsupportedPairUse}!void {
+        const ty = check.values.get(name) orelse return;
+        const valid = switch (check.site) {
+            .instruction => |inst| switch (inst.kind) {
+                .insertvalue => |insert| check.values.contains(inst.result orelse return error.UnsupportedPairUse) and
+                    insert.aggregate == .named and ir.identifiers.eql(insert.aggregate.named, name),
+                .extractvalue => |extract| extract.aggregate_ty.eql(ty) and index(extract.indices) != null,
+                .phi => |phi| phi.ty.eql(ty),
+                .select => |select| select.ty.eql(ty),
+                .freeze => |freeze| freeze.ty.eql(ty),
+                .store => |store| store.ty.eql(ty) and store.value == .named and
+                    ir.identifiers.eql(store.value.named, name) and
+                    !(store.ptr == .named and ir.identifiers.eql(store.ptr.named, name)) and
+                    memory(store.attrs, store.ty_addrspace, store.ptr_addrspace),
+                else => false,
+            },
+            .terminator => |term| term.* == .ret and term.ret.ty.eql(ty) and check.returning,
+        };
+        if (!valid) return error.UnsupportedPairUse;
+    }
+};
+
+fn validPairUses(function: ir.Function, values: *const std.StringHashMap(ir.Type), returning: bool) bool {
+    if (values.count() == 0) return true;
+    const exemptions = uses.NameSet.init(values.allocator);
+    for (function.blocks.items) |*block| {
+        for (block.instructions.items) |*inst| {
+            if (inst.removed) continue;
+            const check: PairUseCheck = .{ .values = values, .site = .{ .instruction = inst }, .returning = returning };
+            uses.collectInstructionNamedUses(check, inst.*, exemptions) catch return false;
+        }
+        if (block.terminator) |*term| {
+            const check: PairUseCheck = .{ .values = values, .site = .{ .terminator = term }, .returning = returning };
+            uses.collectTerminatorNamedUses(check, term.*, exemptions) catch return false;
+        }
+    }
+    return true;
+}
+
 pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*const machine.ReadOnlyModuleContext) !?ir.Function {
     if (!pairs.supportsLayout(context) or !helpers.isDefaultOrFastcc(function.calling_conv)) return null;
     for (function.params.items) |param| if (fields(param.ty) != null) return null;
@@ -160,31 +209,7 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
         if (inst.kind != .insertvalue) try names.put(name, .{ try temporary(allocator, function, &serial), try temporary(allocator, function, &serial) });
     };
     if (values.count() == 0 and !returning and !extracts and !stores) return null;
-    var iterator = values.iterator();
-    while (iterator.next()) |item| {
-        for (function.blocks.items) |block| {
-            for (block.instructions.items) |inst| {
-                if (inst.removed or !try uses.instructionUsesName(allocator, inst, item.key_ptr.*)) continue;
-                switch (inst.kind) {
-                    .insertvalue => |insert| if (!values.contains(inst.result orelse return null) or insert.aggregate != .named or !ir.identifiers.eql(insert.aggregate.named, item.key_ptr.*)) return null,
-                    .extractvalue => |extract| {
-                        if (!extract.aggregate_ty.eql(item.value_ptr.*) or index(extract.indices) == null) return null;
-                    },
-                    .phi => |phi| if (!phi.ty.eql(item.value_ptr.*)) return null,
-                    .select => |select| if (!select.ty.eql(item.value_ptr.*)) return null,
-                    .freeze => |freeze| if (!freeze.ty.eql(item.value_ptr.*)) return null,
-                    .store => |store| {
-                        if (!store.ty.eql(item.value_ptr.*) or store.value != .named or !ir.identifiers.eql(store.value.named, item.key_ptr.*) or
-                            (store.ptr == .named and ir.identifiers.eql(store.ptr.named, item.key_ptr.*)) or !memory(store.attrs, store.ty_addrspace, store.ptr_addrspace)) return null;
-                    },
-                    else => return null,
-                }
-            }
-            if (block.terminator) |term| if (try uses.terminatorUsesName(allocator, term, item.key_ptr.*)) {
-                if (term != .ret or !term.ret.ty.eql(item.value_ptr.*) or !returning) return null;
-            };
-        }
-    }
+    if (!validPairUses(function, &values, returning)) return null;
     var result = function;
     result.blocks = .empty;
     if (returning) result.ret_ty = wide;
@@ -300,4 +325,128 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
         try result.blocks.append(allocator, block);
     }
     return result;
+}
+
+test "word pair validation checks mixed raw names during one operand traversal" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pair: ir.Type = .{ .aggregate = "{i64,i64}" };
+    const other: ir.Type = .{ .aggregate = "{ptr,i64}" };
+    const x: ir.Value = .{ .named = "x" };
+    const quoted: ir.Value = .{ .named = "\"x\"" };
+    var values = std.StringHashMap(ir.Type).init(a);
+    try values.put("x", pair);
+    var function = ir.Function.init("probe", pair);
+    try function.blocks.append(a, ir.BasicBlock.init("entry"));
+    const block = &function.blocks.items[0];
+    try block.instructions.append(a, .{ .result = "picked", .kind = .{ .select = .{
+        .ty = pair,
+        .cond_ty = .{ .int = 1 },
+        .cond = .{ .int = 1 },
+        .true_value = x,
+        .false_value = x,
+    } } });
+    block.terminator = .{ .ret = .{ .ty = pair, .value = x } };
+    try std.testing.expect(validPairUses(function, &values, true));
+    block.instructions.items[0].kind.select.false_value = quoted;
+    try values.put("\"x\"", other);
+    try std.testing.expect(!validPairUses(function, &values, true));
+    try std.testing.expect(values.remove("\"x\""));
+    try std.testing.expect(validPairUses(function, &values, true));
+    try std.testing.expect(!validPairUses(function, &values, false));
+    block.terminator.?.ret.ty = other;
+    try std.testing.expect(!validPairUses(function, &values, true));
+    block.terminator = .{ .br = .{ .target = "x" } };
+    try std.testing.expect(validPairUses(function, &values, false));
+    block.terminator = .{ .indirectbr = .{ .addr_ty = .ptr, .addr = x, .targets = .empty } };
+    try std.testing.expect(!validPairUses(function, &values, false));
+    block.terminator = null;
+
+    const inst = &block.instructions.items[0];
+    inst.kind = .{ .store = .{ .ty = pair, .value = x, .ptr = quoted } };
+    // Even when the address is not a raw candidate, decoded aliasing forbids it.
+    try std.testing.expect(!validPairUses(function, &values, false));
+    inst.kind.store.ptr = .{ .named = "address" };
+    try std.testing.expect(validPairUses(function, &values, false));
+    inst.kind.store.attrs.is_volatile = true;
+    try std.testing.expect(!validPairUses(function, &values, false));
+    inst.kind = .{ .insertvalue = .{ .aggregate_ty = pair, .aggregate = x, .value_ty = word, .value = .{ .int = 0 }, .indices = "1" } };
+    try std.testing.expect(!validPairUses(function, &values, false));
+    try values.put("picked", pair);
+    try std.testing.expect(validPairUses(function, &values, false));
+
+    inst.kind = .{ .call = .{ .ret_ty = .void, .callee = "x", .callee_value = quoted, .args = .empty } };
+    for ([_][]const u8{ "@global", "!metadata" }) |ignored| {
+        try values.put(ignored, pair);
+        try inst.kind.call.args.append(a, .{ .ty = .ptr, .value = .{ .named = ignored } });
+    }
+    try std.testing.expect(validPairUses(function, &values, false));
+    inst.kind.call.callee_value = x;
+    try std.testing.expect(!validPairUses(function, &values, false));
+    inst.removed = true;
+    try std.testing.expect(validPairUses(function, &values, false));
+    inst.removed = false;
+    inst.kind.call.callee = "llvm.dbg.value";
+    try std.testing.expect(validPairUses(function, &values, false));
+
+    inst.kind = .{ .phi = .{ .ty = other, .incoming = .empty } };
+    try inst.kind.phi.incoming.append(a, .{ .value = x, .block = "entry" });
+    try std.testing.expect(validPairUses(function, &values, false));
+    var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+    inst.kind = .{ .freeze = .{ .ty = pair, .value = x } };
+    var borrowed = values;
+    borrowed.allocator = failing.allocator();
+    try std.testing.expect(validPairUses(function, &borrowed, false));
+    try std.testing.expect(!failing.has_induced_failure);
+}
+
+test "word pair validation preserves PHI rewrite and unresolved incoming refusal" {
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\define { i64, i64 } @probe(i1 %cond, ptr %addr) {
+        \\entry:
+        \\ %p = load { i64, i64 }, ptr %addr
+        \\ br i1 %cond, label %left, label %right
+        \\left:
+        \\ br label %join
+        \\right:
+        \\ br label %join
+        \\join:
+        \\ %q = phi { i64, i64 } [ %p, %left ], [ %p, %right ]
+        \\ ret { i64, i64 } %q
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const function = module.functions.items[0];
+    const result = (try legalize(arena.allocator(), function, null)) orelse return error.TestExpectedRewrite;
+    try std.testing.expect(result.ret_ty.eql(wide));
+    const join = result.blocks.items[3];
+    for (join.instructions.items[0..2]) |inst| {
+        try std.testing.expect(inst.kind == .phi and inst.kind.phi.ty.eql(word));
+        try std.testing.expectEqual(@as(usize, 2), inst.kind.phi.incoming.items.len);
+    }
+    const phi = &function.blocks.items[3].instructions.items[0].kind.phi;
+    try std.testing.expect(phi.ty == .aggregate);
+    phi.incoming.items[1].value = .{ .named = "missing" };
+    try std.testing.expect(try legalize(arena.allocator(), function, null) == null);
+}
+
+test "word pair validation allows pair emission with zero named definitions" {
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\define { i64, i64 } @literal() {
+        \\entry:
+        \\ ret { i64, i64 } zeroinitializer
+        \\}
+    );
+    defer module.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const function = module.functions.items[0];
+    const result = (try legalize(arena.allocator(), function, null)) orelse return error.TestExpectedRewrite;
+    try std.testing.expect(result.ret_ty.eql(wide));
+    try std.testing.expectEqual(@as(usize, 0), function.blocks.items[0].instructions.items.len);
+    try std.testing.expect(result.blocks.items[0].instructions.items.len > 0);
 }
