@@ -35,6 +35,17 @@ pub fn prepare(allocator: std.mem.Allocator, io: ?std.Io, module: *ir.Module, di
     var manager = pm.ModulePassManager.init(allocator);
     defer manager.deinit();
     try pipelines.addPasses(&manager, sequence);
+    // Entry and every surviving pass already verify this module. Keep the
+    // requested sequence intact when individual pass slots are observable.
+    if (options.passes.verify_each_pass and !options.passes.trace and !options.passes.timing and options.passes.pass_limit == null) {
+        var retained: usize = 0;
+        for (manager.passes.items) |pass| {
+            if (pass.category == .mandatory and pass.run == @import("passes/verify.zig").pass.run) continue;
+            manager.passes.items[retained] = pass;
+            retained += 1;
+        }
+        manager.passes.shrinkRetainingCapacity(retained);
+    }
     var context: pm.Context = .{ .allocator = allocator, .io = io };
     _ = try manager.runWithOptions(module, &context, diagnostics, options.passes);
 }

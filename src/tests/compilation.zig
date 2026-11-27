@@ -59,6 +59,64 @@ test "compilation preparation makes optimization explicit and honors pass limits
     try std.testing.expectError(error.UnknownPass, compilation.prepare(std.testing.allocator, null, &module, &diagnostic.writer, .{ .optimization = "not-a-pass" }));
 }
 
+test "preparation coalesces built-in verification only with automatic postchecks" {
+    var counted = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var module = try ir.Module.parse(counted.allocator(),
+        \\define void @f() {
+        \\entry:
+        \\  ret void
+        \\}
+    );
+    defer module.deinit();
+    var output = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer output.deinit();
+
+    const before = counted.allocations;
+    try module.verify();
+    const per_walk = counted.allocations - before;
+    try std.testing.expect(per_walk != 0);
+
+    const prepared = counted.allocations;
+    try compilation.prepare(std.testing.allocator, null, &module, &output.writer, .{ .optimization = "verify,verify" });
+    try std.testing.expectEqual(per_walk, counted.allocations - prepared);
+
+    const explicit = counted.allocations;
+    try compilation.prepare(std.testing.allocator, null, &module, &output.writer, .{
+        .optimization = "verify,verify",
+        .passes = .{ .verify_each_pass = false },
+    });
+    try std.testing.expectEqual(3 * per_walk, counted.allocations - explicit);
+}
+
+test "preparation preserves explicit verifier slots and initial error precedence" {
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\define i32 @f() {
+        \\entry:
+        \\  %v = add i32 40, 2
+        \\  ret i32 %v
+        \\}
+    );
+    defer module.deinit();
+    var output = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer output.deinit();
+    try compilation.prepare(std.testing.allocator, null, &module, &output.writer, .{
+        .optimization = "verify,instcombine",
+        .passes = .{ .pass_limit = 1 },
+    });
+    try std.testing.expectEqualStrings("v", module.functions.items[0].blocks.items[0].terminator.?.ret.value.?.named);
+    try compilation.prepare(std.testing.allocator, null, &module, &output.writer, .{
+        .optimization = "verify",
+        .passes = .{ .timing = true },
+    });
+    try std.testing.expectEqualStrings("; time verify: 0 ns\n", output.written());
+
+    module.functions.items[0].blocks.items[0].terminator.?.ret.value = .{ .named = "missing" };
+    try std.testing.expectError(error.UnknownValue, compilation.prepare(std.testing.allocator, null, &module, &output.writer, .{
+        .optimization = "not-a-pass",
+        .passes = .{ .pass_limit = 0 },
+    }));
+}
+
 test "structured preparation preserves transport and composes deferred stages" {
     const allocator = std.testing.allocator;
     const envelope = "; structured recipe\nnot LLVM IR";
