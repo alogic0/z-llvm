@@ -1,5 +1,11 @@
 # Next steps
 
+**Whole-object and cold-build transfer.** On the complete saved Zig module,
+the final provider at `a710e01d` saved 104–107 minutes against `2b63fc33`
+and emitted byte-identical objects in both run orders. One matched cold
+ReleaseFast pair per project saved 99.95 minutes for Zig and 14.25 minutes
+for `z_llvm`. [Complete-object and cold-build measurements](evidence/whole_object_transfer_20261126.md)
+
 **Select.body selection costs.** A fresh matched comparison on the complete
 saved function reduced x86_64 selection from 42.885 to 6.844 seconds and
 from 42.925 to 6.806 seconds in reverse order. Selection time fell 84.09%

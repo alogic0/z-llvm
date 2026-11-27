@@ -13,7 +13,7 @@ Across the two orders, whole-function selection time fell 84.09% and block-lower
 
 Each process uses the complete saved module context and selects `codegen.aarch64.Select.body` through the x86_64 backend. The measured selection interval starts at selector entry and ends before writing the single-function relocatable ELF. The run also records elapsed time through the ELF flush and process peak RSS. Every accepted compiler emits the same 202,927 machine instructions, 8,375 labels, 8,877,621-byte machine snapshot and 1,427,792-byte ELF. The comparison checks the complete live outputs, selected owner, semantic counters and eight ordered outcomes, including the partial refusals and final success.
 
-The performance claim applies to this saved function and compiler configuration. The integrated suites exercise programs and distribution rows for correctness. Total cold compilation time for z_llvm or Zig remains unmeasured.
+The performance claim applies to this saved function and compiler configuration. The integrated suites exercise programs and distribution rows for correctness. The follow-up study measured complete Zig application-object emission and fresh-cache ReleaseFast builds of both projects. [Whole-object and cold-build measurements](whole_object_transfer_20261126.md)
 
 The cumulative baseline is `2b63fc33`, which already includes the word-truncation index and the earlier CFG liveness improvements. Its matched comparison covers the compiler changes after that commit. Earlier historical selection times are available in their respective per-change reports.
 
