@@ -2428,6 +2428,8 @@ const Fixture = struct {
         errdefer f.arena.deinit();
         const a = f.arena.allocator();
         f.c = .{ .a = a, .gpa = t.allocator, .io = t.io, .root = try f.tmp.dir.realPathFileAlloc(t.io, ".", a), .env = try t.environ.createMap(a), .quiet = true };
+        // These synthetic contexts establish their own storage contract.
+        for ([_][]const u8{ "ZLLVM_PROJECT_ROOT", "ZLLVM_STORAGE_ROOT", "ZLLVM_REQUIRE_MANAGED_STORAGE", "ZLLVM_EVIDENCE_ROOT", "ZLLVM_TEMPORARY_ROOT", "ZLLVM_RUN_ROOT", "ZLLVM_TEMP_ROOT", "TMPDIR", "ZIG_LOCAL_CACHE_DIR", "ZIG_GLOBAL_CACHE_DIR" }) |name| _ = f.c.env.swapRemove(name);
         for ([_][]const u8{ output, "local-state/storage-cleanup", run, cache ++ "/o", "local-state/validations/test/source", "toolchain" }) |path| try f.tmp.dir.createDirPath(t.io, path);
         return f;
     }

@@ -3,11 +3,21 @@ const std = @import("std");
 pub const u = @import("../validation/common.zig");
 pub const S = []const u8;
 const cwd = std.Io.Dir.cwd();
+const audit = @import("../vendor/file_audit/src/root.zig").metadata;
+const ExpectedPath = enum { absent, file, directory };
 pub const Observation = struct {
     code: i64,
     stdout: S,
     stderr: S,
 };
+
+// Some fixture commands build the real collector. Wait for completion and
+// keep cancellation and descendant cleanup active throughout long builds.
+pub fn runCommand(c: *u.Context, argv: []const S, env: *const std.process.Environ.Map, dir: std.process.Child.Cwd, out: std.Io.File, err: std.Io.File) !std.process.Child.Term {
+    var child = try u.process.Child.spawn(c.gpa, c.io, .{ .argv = argv, .cwd = dir, .environ_map = env, .search_path = true, .stdout = .{ .file = out }, .stderr = .{ .file = err }, .cancellation = u.cancellation() });
+    defer child.deinit();
+    return child.waitUntil(.{ .nanoseconds = std.math.maxInt(i96) }, u.cancellation());
+}
 pub const Fixture = struct {
     c: *u.Context,
     root: S,
@@ -15,6 +25,7 @@ pub const Fixture = struct {
     collector: S,
 
     pub fn init(c: *u.Context, root: S, collector: S) !Fixture {
+        u.installSignals();
         var env = try c.env.clone(c.a);
         for ([_]S{ "ZLLVM_STORAGE_ROOT", "ZLLVM_SOURCE_ROOT", "ZLLVM_REQUIRE_MANAGED_STORAGE", "ZLLVM_EVIDENCE_ROOT", "ZLLVM_TEMPORARY_ROOT", "ZLLVM_RUN_ROOT", "ZLLVM_TEMP_ROOT", "TMPDIR", "ZIG_LOCAL_CACHE_DIR", "ZIG_GLOBAL_CACHE_DIR" }) |key| _ = env.swapRemove(key);
         try env.put("ZLLVM_PROJECT_ROOT", root);
@@ -48,22 +59,32 @@ pub const Fixture = struct {
     pub fn holds(f: Fixture, paths: []const S) !void {
         try f.json("local-state/storage-cleanup/holds.json", .{ .schema = 1, .paths = paths });
     }
-    pub fn expectPath(f: Fixture, p: S, exists: bool) !void {
-        _ = cwd.statFile(f.c.io, try f.path(p), .{}) catch |err| {
-            if (err == error.FileNotFound and !exists) return;
-            return f.c.fail("expected existence={any} for {s}, got {s}", .{ exists, p, @errorName(err) });
+    pub fn expectPath(f: Fixture, p: S, expected: ExpectedPath) !void {
+        const stat = cwd.statFile(f.c.io, try f.path(p), .{}) catch |err| {
+            if (err == error.FileNotFound and expected == .absent) return;
+            return f.c.fail("expected {s} at {s}, got {s}", .{ @tagName(expected), p, @errorName(err) });
         };
-        if (!exists) return f.c.fail("expected {s} to have been removed", .{p});
+        if ((expected == .file and stat.kind == .file) or (expected == .directory and stat.kind == .directory)) return;
+        return f.c.fail("expected {s} at {s}, observed {s}", .{ @tagName(expected), p, @tagName(stat.kind) });
     }
     pub fn expectText(f: Fixture, p: S, bytes: S) !void {
         if (!std.mem.eql(u8, try f.read(p), bytes)) return f.c.fail("unexpected contents of {s}/{s}", .{ f.root, p });
     }
     pub fn observe(f: Fixture, argv: []const S, log: S) !Observation {
-        const result = try u.process.runReport(f.c.gpa, f.c.io, .{ .spawn = .{ .argv = argv, .cwd = .{ .path = f.root }, .environ_map = &f.env, .search_path = true, .cancellation = u.cancellation() }, .timeout_ms = 120_000, .stdout_limit = 8 * 1024 * 1024, .stderr_limit = 8 * 1024 * 1024 });
-        defer result.deinit(f.c.gpa);
-        try f.write(log, try std.mem.concat(f.c.a, u8, &.{ result.stdout, result.stderr }));
-        if (result.outcome != .completed or result.cleanup_failure != null or result.term.? != .exited) return f.c.fail("fixture command did not exit normally: {s}/{s}: {s}", .{ f.root, log, result.stderr });
-        return .{ .code = result.term.?.exited, .stdout = try f.c.a.dupe(u8, result.stdout), .stderr = try f.c.a.dupe(u8, result.stderr) };
+        const stdout_name = try f.path("fixture-command.stdout");
+        const stderr_name = try f.path("fixture-command.stderr");
+        const term = blk: {
+            const out = try cwd.createFile(f.c.io, stdout_name, .{});
+            defer out.close(f.c.io);
+            const err = try cwd.createFile(f.c.io, stderr_name, .{});
+            defer err.close(f.c.io);
+            break :blk try runCommand(f.c, argv, &f.env, .{ .path = f.root }, out, err);
+        };
+        const stdout = try f.c.read(stdout_name);
+        const stderr = try f.c.read(stderr_name);
+        try f.write(log, try std.mem.concat(f.c.a, u8, &.{ stdout, stderr }));
+        if (term != .exited) return f.c.fail("fixture command did not exit normally: {s}/{s}: {any}", .{ f.root, log, term });
+        return .{ .code = term.exited, .stdout = stdout, .stderr = stderr };
     }
     pub fn expect(f: Fixture, argv: []const S, log: S, code: ?i64) !Observation {
         const out = try f.observe(argv, log);
@@ -89,7 +110,6 @@ pub const Fixture = struct {
         return null;
     }
     pub fn digest(f: Fixture, name: S) !S {
-        const audit = @import("../vendor/file_audit/src/root.zig").metadata;
         const abs = if (std.fs.path.isAbsolute(name)) name else try f.path(name);
         var dir = try audit.openRoot(f.c.io, std.fs.path.dirname(abs).?);
         defer dir.close(f.c.io);
@@ -101,6 +121,13 @@ pub const Fixture = struct {
     pub fn copySelf(f: Fixture, name: S) !void {
         const self = try cwd.realPathFileAlloc(f.c.io, "/proc/self/exe", f.c.a);
         try cwd.copyFile(self, cwd, try f.path(name), f.c.io, .{ .permissions = .executable_file, .make_path = true });
+    }
+
+    pub fn metadata(f: Fixture, relative: S) !audit.Metadata {
+        const full = try f.path(relative);
+        var dir = try audit.openRoot(f.c.io, std.fs.path.dirname(full).?);
+        defer dir.close(f.c.io);
+        return audit.child(f.c.gpa, dir, std.fs.path.basename(full));
     }
 
     pub fn logContains(f: Fixture, log: S, needle: S) !void {

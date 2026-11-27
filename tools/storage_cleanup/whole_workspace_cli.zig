@@ -32,8 +32,8 @@ fn buildArgv(f: *Fixture, scenario: Scenario, seed: S, work: S) ![]const S {
 
 fn checkComplete(f: *Fixture, work: S, layout: S, release: S) !void {
     const payload = try f.fmt("{s}/payload", .{work});
-    try f.expectPath(payload, true);
-    try f.expectPath(release, true);
+    try f.expectPath(payload, .file);
+    try f.expectPath(release, .file);
     const names = [_]S{ layout, report_path, commands_path, build_path, release };
     const hashes = try f.preserve(&names);
     const original = try f.read(commands_path);
@@ -41,14 +41,14 @@ fn checkComplete(f: *Fixture, work: S, layout: S, release: S) !void {
     const changed = try f.observe(&.{ f.collector, "--minimal", "--apply" }, "changed.log");
     try f.write("changed.exit", try f.fmt("{d}\n", .{changed.code}));
     if (changed.code == 0) try f.query((try f.receipt("changed.log")) orelse return error.MissingChangedReceipt, &.{}, ".removed==0");
-    try f.expectPath(payload, true);
+    try f.expectPath(payload, .file);
     try f.write(commands_path, original);
     _ = try f.clean(&.{"--minimal"}, "review.log", 0);
-    try f.expectPath(payload, true);
+    try f.expectPath(payload, .file);
     try f.query((try f.receipt("review.log")) orelse return error.MissingReviewReceipt, &.{ "--arg", "work", work }, ".mode==\"review\" and .ready==1 and .removed==0 and .current_integrity_verified and .actions[0].path==$work");
     _ = try f.clean(&.{ "--minimal", "--apply" }, "apply.log", 0);
     try f.query((try f.receipt("apply.log")) orelse return error.MissingApplyReceipt, &.{ "--arg", "work", work }, ".mode==\"apply\" and .removed==1 and .current_integrity_verified and .actions[0].path==$work");
-    try f.expectPath(work, false);
+    try f.expectPath(work, .absent);
     try f.verify(&names, hashes);
 }
 
@@ -112,19 +112,19 @@ pub fn exercise(parent: *Fixture, scenario: Scenario, evidence: ?S) !void {
     defer if (lease) |l| l.close(c.io);
     if (scenario == .complete) {
         _ = try f.clean(&.{ "--minimal", "--apply" }, "before.log", 0);
-        try f.expectPath(payload, true);
-        try f.expectPath(release, false);
+        try f.expectPath(payload, .file);
+        try f.expectPath(release, .absent);
     }
     const result = try f.clean(&.{ "release-workspace", "--layout", layout, "--reason", "Terminal selector refusal diagnosed; object and trace consumers closed" }, "release.log", if (scenario == .complete) 0 else null);
     try f.write("release.exit", try f.fmt("{d}\n", .{result.code}));
     if (scenario == .complete) {
         try checkComplete(&f, work, layout, release);
     } else {
-        try f.expectPath(payload, true);
-        try f.expectPath(release, false);
+        try f.expectPath(payload, .file);
+        try f.expectPath(release, .absent);
         if (scenario == .@"sibling-claims-genuine") {
-            try f.expectPath(owner ++ "/validation/payload", true);
-            try f.expectPath(run ++ "/validation.workspace-release.json", false);
+            try f.expectPath(owner ++ "/validation/payload", .file);
+            try f.expectPath(run ++ "/validation.workspace-release.json", .absent);
         }
     }
     if (evidence) |e| {

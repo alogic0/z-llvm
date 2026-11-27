@@ -379,16 +379,20 @@ pub fn build(b: *std.Build) void {
     }) });
     storage_cleanup_tests.step.dependOn(&verify_file_audit.step);
     const storage_cleanup_test_run = b.addRunArtifact(storage_cleanup_tests);
+    if (b.graph.environ_map.get("ZLLVM_TEMP_ROOT")) |dir| storage_cleanup_test_run.setCwd(.{ .cwd_relative = dir });
     storage_cleanup_test_run.has_side_effects = true;
-    const storage_cleanup_cli_tests = b.addSystemCommand(&.{ "bash", "tools/storage_cleanup/cli_tests.sh" });
+    const storage_cleanup_cli_tests = b.addSystemCommand(&.{ b.graph.zig_exe, "run", "tools/storage_product_cli_tests.zig", "--", "collection" });
     storage_cleanup_cli_tests.addArtifactArg(storage_cleanup);
     const storage_cleanup_test_step = b.step("test-storage-cleanup", "Run isolated storage retention, mutation and CLI checks");
     storage_cleanup_test_step.dependOn(&storage_cleanup_test_run.step);
     storage_cleanup_test_step.dependOn(&storage_cleanup_cli_tests.step);
-    const command_cache_cli_tests = b.addSystemCommand(&.{ "bash", "tools/storage_cleanup/command_cache_cli_tests.sh" });
+    const storage_generated_tests = b.addSystemCommand(&.{ b.graph.zig_exe, "run", "tools/storage_product_cli_tests.zig", "--", "generated" });
+    storage_generated_tests.addArtifactArg(storage_cleanup);
+    storage_cleanup_test_step.dependOn(&storage_generated_tests.step);
+    const command_cache_cli_tests = b.addSystemCommand(&.{ b.graph.zig_exe, "run", "tools/storage_product_cli_tests.zig", "--", "command_cache" });
     command_cache_cli_tests.addArtifactArg(storage_cleanup);
     storage_cleanup_test_step.dependOn(&command_cache_cli_tests.step);
-    const reviewed_products_cli_tests = b.addSystemCommand(&.{ "bash", "tools/storage_cleanup/reviewed_products_cli_tests.sh" });
+    const reviewed_products_cli_tests = b.addSystemCommand(&.{ b.graph.zig_exe, "run", "tools/storage_product_cli_tests.zig", "--", "reviewed" });
     reviewed_products_cli_tests.addArtifactArg(storage_cleanup);
     storage_cleanup_test_step.dependOn(&reviewed_products_cli_tests.step);
     const storage_checked_runner = b.addExecutable(.{ .name = "storage-checked-runner", .root_module = b.createModule(.{
@@ -396,7 +400,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = optimize,
     }) });
-    const storage_lifecycle_tests = b.addSystemCommand(&.{ "bash", "tools/storage_cleanup/lifecycle_cli_tests.sh" });
+    const storage_lifecycle_tests = b.addSystemCommand(&.{ b.graph.zig_exe, "run", "tools/storage_lifecycle_cli_tests.zig", "--" });
     storage_lifecycle_tests.addArtifactArg(storage_cleanup);
     storage_lifecycle_tests.addArtifactArg(storage_checked_runner);
     storage_cleanup_test_step.dependOn(&storage_lifecycle_tests.step);
@@ -406,7 +410,7 @@ pub fn build(b: *std.Build) void {
     storage_workspace_tests.addPassthruArgs();
     b.step("test-storage-workspace", "Exercise managed workspace retention and release through the CLI").dependOn(&storage_workspace_tests.step);
     storage_cleanup_test_step.dependOn(&storage_workspace_tests.step);
-    const storage_worktree_tests = b.addSystemCommand(&.{ "bash", "tools/storage_cleanup/worktree_cli_tests.sh" });
+    const storage_worktree_tests = b.addSystemCommand(&.{ b.graph.zig_exe, "run", "tools/storage_worktree_cli_tests.zig", "--" });
     storage_worktree_tests.addArtifactArg(storage_cleanup);
     storage_worktree_tests.addArtifactArg(storage_checked_runner);
     storage_cleanup_test_step.dependOn(&storage_worktree_tests.step);
@@ -415,7 +419,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = optimize,
     }) });
-    const storage_behavior_tests = b.addSystemCommand(&.{ "bash", "tools/storage_cleanup/behavior_cli_tests.sh" });
+    const storage_behavior_tests = b.addSystemCommand(&.{ b.graph.zig_exe, "run", "tools/storage_behavior_cli_tests.zig", "--" });
     storage_behavior_tests.addArtifactArg(storage_cleanup);
     storage_behavior_tests.addArtifactArg(storage_behavior_runner);
     const captured_object_auditor = b.addExecutable(.{ .name = "audit-captured-object", .root_module = b.createModule(.{
