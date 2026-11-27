@@ -400,9 +400,11 @@ pub fn build(b: *std.Build) void {
     storage_lifecycle_tests.addArtifactArg(storage_cleanup);
     storage_lifecycle_tests.addArtifactArg(storage_checked_runner);
     storage_cleanup_test_step.dependOn(&storage_lifecycle_tests.step);
-    const storage_workspace_tests = b.addSystemCommand(&.{ "bash", "tools/storage_cleanup/workspace_cli_tests.sh" });
+    const storage_workspace_tests = b.addSystemCommand(&.{ b.graph.zig_exe, "run", "tools/storage_workspace_cli_tests.zig", "--" });
     storage_workspace_tests.addArtifactArg(storage_cleanup);
     storage_workspace_tests.addArtifactArg(storage_checked_runner);
+    storage_workspace_tests.addPassthruArgs();
+    b.step("test-storage-workspace", "Exercise managed workspace retention and release through the CLI").dependOn(&storage_workspace_tests.step);
     storage_cleanup_test_step.dependOn(&storage_workspace_tests.step);
     const storage_worktree_tests = b.addSystemCommand(&.{ "bash", "tools/storage_cleanup/worktree_cli_tests.sh" });
     storage_worktree_tests.addArtifactArg(storage_cleanup);
