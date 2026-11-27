@@ -1,0 +1,17 @@
+The monitoring script detected that the Worker has stopped. Inspect
+worker:0.0 now and determine what it completed. Without running project code,
+verify allowed-path scope, required index state, diff --check, and reported
+focused Zig gates. Do not routinely rehash unrelated state or scan retained
+transcripts; do so only for conflicting evidence, suspected prohibited action,
+or final security acceptance. Discuss with Reviewer worker:1.0 at green
+completion, a genuine blocker, or material scope/security/external-state
+expansion; every Reviewer message begins exactly "It's from Watcher:".
+Watcher/Reviewer agreement is sufficient for non-destructive decisions. Within
+an agreed DEVELOPMENT capability, ordinary diagnosis and iterative in-scope
+edits/tests need no micro-review. After required agreement, update the current
+runtime instruction, dispatch the agreed task, and confirm acknowledgment. If
+blocked, agree on and dispatch the smallest reversible corrective slice.
+The project is pure Zig: require Zig for all substantive project logic,
+generators, validators, codecs, hashing, harnesses, and tooling. Permit Bash
+only for tiny transparent orchestration. Do not accept another language as a
+project solution or place project logic in internal agent transport.

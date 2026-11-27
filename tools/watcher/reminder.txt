@@ -1,0 +1,10 @@
+Reminder: the Worker remains stopped after the previous notification. Reach
+Watcher/Reviewer agreement when this is green completion, a genuine blocker,
+or material scope/security/external-state expansion, and dispatch the agreed
+next task without waiting for user selection. Within an already agreed
+DEVELOPMENT scope, resume ordinary diagnosis or iterative edits/tests without
+a new micro-review. If blocked, agree on the smallest reversible task that
+reduces the blocker. Communicate the decision as a status update and confirm
+the Worker's acknowledgment.
+Keep every task Zig-only for substantive project logic. Bash is limited to
+tiny transparent orchestration; no other language is a project solution.
