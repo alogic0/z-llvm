@@ -19,3 +19,19 @@ Use change-impact validation with the pinned Zig. The evidence root is `local-st
 Use focused fixtures while the SDK distribution run is active. The coordinator checks native and outer statuses, follows up on deferred collection and records either native physical removals or a named live reader and the next collection boundary. The coordinator also checks changes to launcher interfaces against the existing storage CLI tests before integrating them.
 
 The storage agent owns the ledger. The trace agent owns the trace fixture and then the quoted-scan publisher. The archive agent owns Docker supervision. At Oleg’s request, agent `01a20bb4-28de-75d2-82eb-4b09c5429cc1` takes over the launcher implementation in the detached checkout `local-state/worktrees/launcher-policy-20261128`. The four implementation assignments use CPU sets 2/10, 3/11, 4/12 and 5/13 respectively. Agent `01a20bb4-0ac2-7f41-b97f-57907329fc0a` independently reviews the ledger, trace, archive and publisher evidence. The coordinator owns integration and final readback. The SDK validation retains its own lease and schedule.
+
+## Verified results
+
+Stage paths below are relative to the batch evidence root. The qualifying child, managed check and outer launcher all exited zero for each accepted stage.
+
+| Port | Commit | Evidence and outcome |
+| --- | --- | --- |
+| Storage verifier | `867bde0a` | `ledger-02/pair-qualification.json` records 24 Bash parity cases. G3 action 29 reclaimed 92,864,512 bytes. Reversed inputs retained their order and the exact total of 9,007,199,254,741,001 bytes. Both older accounting modes reproduced their saved output bytes. |
+| Trace auditor CLI fixture | `c6627d6b` | `trace-01` matched all six original streams and their stable audit fields. Refusal logs cover a symlink and a pre-existing output. The injected wrong digest produced a jqz assertion and exit 1. |
+| Archival fixture | `f5ca4da4` | `archive-02` verified seven signal and child-exit cases. `archive-05` recovered the exact eight-event producer in a private read-only mount and verified 24 deliveries, both saved packets, owner exit 137, container exit 143 and container removal. The existing nine-event producer triggers the same historical contract error in Bash and Zig. |
+| Fresh quoted-scan publisher | `af694859` | `publish-02` produced byte-identical 13,271-byte Bash and Zig receipts for 68 members. SHA-256 was `9b175af080081d34af539e0c128cf8ae83781b347768a987d17af5d6795ae0f5`. Concurrent publication, changed members, conflicting receipts and symlink outputs were exercised. |
+| Validation launcher and terminal cleanup | `f31d1b68` | `launcher-02` exercised literal argv, detached source roots, inherited caches, locks, release and collection failures, producer exit precedence and whole-compiler workspace cases. All eight integrated source blobs match `launcher-02/qualified-blobs`. The detached implementation checkout was removed after integration. |
+
+After integration, `integration-01` invoked the public `tools/run-validation` launcher with the maintained accounting tool and the historical G3 layout/report pair. The full 832-byte output matched the original Bash ledger. The child, managed receipt and outer launcher all returned zero.
+
+The batch produced 13 terminal layouts. At the integration handoff ten were disposable. Three failed attempts had a diagnosis and explicit release authorization in `ledger-01`, `archive-03` and `archive-04`. Their first guarded release attempts deferred while the independent `public-sdk-g2-1-20261128/batch-01/installed-suite-01` reader held the shared lock. The SDK owner confirmed the next native collection handoff. The coordinator tracks the physical transactions in the batch’s `maintenance.md`.
