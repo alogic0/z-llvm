@@ -7,8 +7,14 @@ const cwd = std.Io.Dir.cwd();
 const base = "local-state/validations/worktree/batch/";
 const temp = "local-state/tmp/validations/worktree/batch/";
 const work = "/.workspaces/check";
+const literal_args = [_]S{ "spaces * ; $(must-not-run)", "", "--", "--retain-products", "two\nlines" };
 fn eq(a: S, b: S) bool {
     return std.mem.eql(u8, a, b);
+}
+
+fn checkArgs(actual: []const S, expected: []const S) !void {
+    if (actual.len != expected.len) return error.WrongArgCount;
+    for (actual, expected) |got, want| if (!eq(got, want)) return error.WrongArgValue;
 }
 
 fn helper(c: *u.Context, args: []const S, name: S) !void {
@@ -31,7 +37,10 @@ fn helper(c: *u.Context, args: []const S, name: S) !void {
             };
             return error.MissingBootstrapOutput;
         }
-        if (!eq(args[1], "run")) return error.UnknownZigInvocation;
+        const module = try c.join(&.{ c.env.get("CLEANUP_STORAGE_ROOT").?, "tools/run_native_canary.zig" });
+        if (args.len < 6) return error.UnknownZigInvocation;
+        try checkArgs(args[1..6], &.{ "run", "-O", "ReleaseFast", module, "--" });
+        try checkArgs(args[6..], &literal_args);
         return std.process.replace(c.io, .{ .argv = &.{try c.join(&.{ c.env.get("CLEANUP_SOURCE_ROOT").?, "tools/produce" })}, .environ_map = &c.env });
     }
     const evidence = c.env.get("ZLLVM_RUN_ROOT").?;
@@ -48,6 +57,7 @@ fn helper(c: *u.Context, args: []const S, name: S) !void {
     const scratch = c.env.get("ZLLVM_TEMP_ROOT").?;
     if (eq(name, "custom command")) {
         if (!eq(c.env.get("ZLLVM_REQUIRE_MANAGED_STORAGE").?, "1")) return error.ExpectedManaged;
+        try checkArgs(args[1..], &literal_args);
         try c.write(try c.join(&.{ evidence, "argument.txt" }), args[1]);
         try c.write(try c.join(&.{ scratch, "output.o" }), "temporary object\n");
         return c.print("custom diagnostic\n", .{});
@@ -141,17 +151,16 @@ fn run(c: *u.Context, argv: []const S) !void {
     try f.copySelf("zig");
     try f.env.put("ZIG", try f.path("zig"));
     try f.env.put("CLEANUP_TEST_RUNNER", runner);
-    try t.launch(&.{ "--output-root", base ++ "launcher", "check", "run_native_canary" }, "launcher.log", 0);
+    try t.launch(&([_]S{ "--output-root", base ++ "launcher", "check", "run_native_canary" } ++ literal_args), "launcher.log", 0);
     try f.expectPath(base ++ "launcher/check.storage-layout.json", .file);
     try f.expectPath(temp ++ "launcher" ++ work, .absent);
     const custom = try c.join(&.{ src, "tools/custom command" });
     for ([_]S{ custom, boundary }) |path| try cwd.copyFile(try f.path("zig"), cwd, path, c.io, .{});
-    const literal = "spaces * ; $(must-not-run)";
     for ([_]S{ "command", "command-pipeline" }, 0..) |name, i| {
         const dir = try f.fmt(base ++ "{s}", .{name});
         const options: []const S = if (i == 1) &.{"--retain-products"} else &.{};
-        try t.launch(try std.mem.concat(c.a, S, &.{ options, &.{ "--output-root", dir, "check", "--command", custom, literal } }), try f.fmt("{s}.log", .{name}), 0);
-        try f.expectText(try f.fmt("{s}/argument.txt", .{dir}), literal);
+        try t.launch(try std.mem.concat(c.a, S, &.{ options, &.{ "--output-root", dir, "check", "--command", custom }, &literal_args }), try f.fmt("{s}.log", .{name}), 0);
+        try f.expectText(try f.fmt("{s}/argument.txt", .{dir}), literal_args[0]);
         try f.expectPath(try f.fmt("{s}/check.json", .{dir}), .file);
         try f.expectPath(try f.fmt(temp ++ "{s}" ++ work ++ "{s}", .{ name, if (i == 0) "" else "/output.o" }), if (i == 1) .file else .absent);
     }
@@ -181,9 +190,14 @@ fn run(c: *u.Context, argv: []const S) !void {
     try f.expectPath(queued, .absent);
     _ = try f.expect(&.{ launcher, "--output-root", base ++ "empty", "check", "--command" }, "empty-command.log", 2);
     try f.expectPath(base ++ "empty", .absent);
+    try t.launch(&.{ "--output-root", base ++ "bad-name", "../escape", "--command", "false" }, "bad-label.log", 2);
+    try f.logContains("bad-label.log", "managed output must be under ");
+    try t.launch(&.{ "--output-root", base ++ "bad-name", "check", "../run_native_canary" }, "bad-tool.log", 2);
+    try f.logContains("bad-tool.log", "unknown validation tool");
+    try f.expectPath(base ++ "bad-name", .absent);
     if (u.exists(c.io, try c.join(&.{ src, "local-state" }))) return error.SourceStorage;
     try cwd.deleteTree(c.io, root);
-    try c.print("Fifteen worktree CLI checks passed.\n", .{});
+    try c.print("Worktree CLI, literal argv and invalid-invocation checks passed.\n", .{});
 }
 pub fn main(init: std.process.Init) !void {
     var c = try u.Context.init(init);

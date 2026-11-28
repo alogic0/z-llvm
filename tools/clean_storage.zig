@@ -56,7 +56,42 @@ const usage =
     \\work to local-state/storage-cleanup/holds.json before starting it.
     \\
 ;
+fn maintenanceStep(io: std.Io, env: *const std.process.Environ.Map, argv: []const []const u8) !u8 {
+    var child = try std.process.spawn(io, .{ .argv = argv, .environ_map = env });
+    defer child.kill(io);
+    const code = u.returnCode(try child.wait(io));
+    return @intCast(if (code < 0) 128 - code else code);
+}
+
+fn terminalMaintenance(init: std.process.Init, producer_code: u8) !u8 {
+    const a = init.arena.allocator();
+    var env = try init.minimal.environ.createMap(a);
+    const request = if (env.get("ZLLVM_CLEANUP_RELEASE_REQUEST")) |path| try a.dupe(u8, path) else "";
+    _ = env.swapRemove("ZLLVM_CLEANUP_RELEASE_REQUEST");
+    // Each transaction releases its locks and discovery data before the next.
+    // Use the same bootstrapped executable even if it is replaced on disk.
+    const exe = "/proc/self/exe";
+    if (producer_code == 0 and request.len > 0) {
+        const code = try maintenanceStep(init.io, &env, &.{ exe, "release", "--request", request });
+        if (code != 0) return code;
+    }
+    return maintenanceStep(init.io, &env, &.{ exe, "--minimal", "--apply" });
+}
+
 pub fn main(init: std.process.Init) !void {
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len > 1 and (std.mem.eql(u8, args[1], "__finish") or std.mem.eql(u8, args[1], "__finish-job"))) {
+        if (args.len != 3) std.process.exit(2);
+        const code = std.fmt.parseUnsigned(u8, args[2], 10) catch std.process.exit(2);
+        const cleanup = terminalMaintenance(init, code) catch |err| blk: {
+            std.debug.print("error: {s}\n", .{@errorName(err)});
+            break :blk 1;
+        };
+        if (code != 0) std.process.exit(code);
+        if (std.mem.eql(u8, args[1], "__finish")) std.process.exit(cleanup);
+        if (cleanup != 0) std.debug.print("Storage cleanup deferred; completed job status is unchanged.\n", .{});
+        return;
+    }
     var c = try u.Context.init(init);
     errdefer if (c.diagnostic) |d| c.print("{s}\n", .{d}) catch {};
     // Context discovery may walk upward for ordinary tools. A collector must
@@ -65,7 +100,6 @@ pub fn main(init: std.process.Init) !void {
         const expected = try std.Io.Dir.cwd().realPathFileAlloc(c.io, chosen, c.a);
         if (!std.mem.eql(u8, expected, c.root)) return error.ExplicitStorageRootMismatch;
     }
-    const args = try init.minimal.args.toSlice(c.a);
     var apply = false;
     var minimal = false;
     var capture_aliases = false;

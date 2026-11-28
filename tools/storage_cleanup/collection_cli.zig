@@ -94,8 +94,9 @@ fn maintenance(f: *F, launcher: S) !void {
     const Kept = struct { path: S, sha256: S, role: S };
     var retained: [4]Kept = undefined;
     for ([_]Binding{ prod, prod, src, src }, [_]S{ "build", "result", "source", "input" }, &retained) |b, role, *item| item.* = .{ .path = b.path, .sha256 = b.sha256, .role = role };
-    try f.json("request.json", .{ .schema = "zllvm-storage-release-v1", .state = "superseded", .run_root = rel, .reason = "Accepted successor; preserve inputs and results", .producer = prod, .successor = try binding(f, rel ++ "/successor.json"), .retained = retained, .artifacts = .{.{ .path = detail, .sha256 = old.sha256, .kind = "log" }}, .retired_pins = .{.{ .manifest = try binding(f, "docs/historical.sha256"), .reference = detail, .target = old, .reason = "Verified passed successor replaces this log only" }} });
-    const maintain = [_]S{ launcher, "maintain", "--release-request", "request.json", "--" };
+    const request = "release request ; $.json";
+    try f.json(request, .{ .schema = "zllvm-storage-release-v1", .state = "superseded", .run_root = rel, .reason = "Accepted successor; preserve inputs and results", .producer = prod, .successor = try binding(f, rel ++ "/successor.json"), .retained = retained, .artifacts = .{.{ .path = detail, .sha256 = old.sha256, .kind = "log" }}, .retired_pins = .{.{ .manifest = try binding(f, "docs/historical.sha256"), .reference = detail, .target = old, .reason = "Verified passed successor replaces this log only" }} });
+    const maintain = [_]S{ launcher, "maintain", "--release-request", request, "--" };
     _ = try f.expect(try std.mem.concat(c.a, S, &.{ &maintain, &.{ self, "--exit-seven" } }), "failed-release.log", 7);
     try f.expectPath(rel ++ "/storage-release.json", .absent);
     try f.expectPath(detail, .file);
@@ -107,7 +108,32 @@ fn maintenance(f: *F, launcher: S) !void {
     try clean(f, &.{"inventory"}, "inventory.log");
     try f.logContains("inventory.log", "Inventory:");
     _ = try f.expect(&.{ "zigrep", "--no-config", "-F", "\"unresolved_bytes\"", "local-state/retirements" }, "inventory-field.log", 0);
-    _ = try f.expect(&.{ launcher, "maintain", "--release-request", "nonexistent.json", "--", "true" }, "rejected-release.log", null);
+    const rejected = try f.expect(&.{ launcher, "maintain", "--release-request", "nonexistent.json", "--", "true" }, "rejected-release.log", 1);
+    if (std.mem.indexOf(u8, rejected.stdout, "Cleanup complete:") != null) return error.CollectedAfterFailedRelease;
+    {
+        const lock = try cwd.openFile(c.io, try f.path("local-state/storage-cleanup/cleanup.lock"), .{});
+        defer lock.close(c.io);
+        try lock.lock(c.io, .shared);
+        _ = try f.expect(&.{ launcher, "__finish-job", "0" }, "busy-job.log", 0);
+        try f.logContains("busy-job.log", "Storage cleanup deferred; completed job status is unchanged.");
+        _ = try f.expect(&.{ launcher, "__finish", "7" }, "busy-command.log", 7);
+        _ = try f.expect(&.{ launcher, "__finish", "0" }, "busy-cleanup-status.log", 1);
+    }
+    // Reader commands and completed job status survive an unavailable compiler.
+    var no_compiler = f.*;
+    no_compiler.env = try f.env.clone(c.a);
+    try no_compiler.env.put("ZIG", try f.path("unavailable-zig"));
+    _ = try no_compiler.expect(&.{ launcher, "exec", "--", self, "--exit-seven" }, "exec-no-compiler.log", 7);
+    _ = try no_compiler.expect(&.{ launcher, "maintain", "--", self, "--exit-seven" }, "maintain-no-compiler.log", 7);
+    _ = try no_compiler.expect(&.{ launcher, "__finish-job", "0" }, "job-no-compiler.log", 0);
+    try f.logContains("job-no-compiler.log", "Storage cleanup deferred; completed job status is unchanged.");
+    try no_compiler.env.put("PATH", try f.fmt("{s}:{s}", .{ f.root, f.env.get("PATH").? }));
+    for ([_]S{ "-c", "--command" }) |name| {
+        try cwd.symLink(c.io, "/usr/bin/printf", try f.path(name), .{});
+        const literal = "exit 13; echo *";
+        const printed = try no_compiler.expect(&.{ launcher, "exec", "--", name, literal }, "literal-exec.log", 0);
+        if (!std.mem.eql(u8, printed.stdout, literal)) return error.CommandWasReparsed;
+    }
 }
 fn products(f: *F) !void {
     const disposable = common ++ "batch/disposable";

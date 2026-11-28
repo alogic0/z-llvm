@@ -4,19 +4,27 @@ const u = @import("validation/common.zig");
 const telemetry = @import("validation/telemetry.zig");
 const storage = @import("validation/storage_lifecycle.zig");
 const workspaces = @import("validation/storage_workspace.zig");
+const launch = @import("validation/launch.zig");
 var storage_project: ?[]const u8 = null;
 
 pub fn main(init: std.process.Init) !void {
     var c = try u.Context.init(init);
     u.installSignals();
     const args = try init.minimal.args.toSlice(c.a);
-    const code = run(&c, args[1..]) catch |err| {
+    const code = dispatch(&c, args[1..]) catch |err| {
         try std.Io.File.stderr().writeStreamingAll(c.io, try c.fmt("run-checked: {s}\n", .{c.diagnostic orelse @errorName(err)}));
         std.process.exit(2);
     };
     const exit_code: u8 = @intCast(if (code < 0) 128 - code else code);
     if (storage_project) |root| storage.collect(&c, root, exit_code);
     std.process.exit(exit_code);
+}
+
+fn dispatch(c: *u.Context, args: []const []const u8) !i64 {
+    if (args.len >= 2 and std.mem.eql(u8, args[0], "--launch")) {
+        return run(c, try launch.checkedArgs(c, args[1], args[2..]));
+    }
+    return run(c, args);
 }
 
 fn run(c: *u.Context, supplied: []const []const u8) !i64 {
@@ -29,8 +37,7 @@ fn run(c: *u.Context, supplied: []const []const u8) !i64 {
     if (args.len < 5 or !std.mem.eql(u8, args[0], "--output-root") or !std.mem.eql(u8, args[3], "--")) return error.InvalidArguments;
     const output = try c.ownedPath(args[1]);
     const label = args[2];
-    if (label.len == 0) return error.InvalidLabel;
-    for (label) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '-' and ch != '_') return error.InvalidLabel;
+    if (!launch.validLabel(label)) return error.InvalidLabel;
     if (retain_products and try storage.outputRoot(c, output) == null) return error.PipelineRequiresManagedStorage;
     try c.mkdir(output);
     const record_path = try c.join(&.{ output, try c.fmt("{s}.json", .{label}) });

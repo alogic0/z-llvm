@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Always compile current validation tools; keep copied test inputs independent.
+# Bootstrap the current checked runner in the selected storage owner's cache.
 set -euo pipefail
 validation_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 validation_project=$validation_source
@@ -11,34 +11,10 @@ while [[ ${1:-} == --project-root || ${1:-} == --storage-root || ${1:-} == --ret
     if [[ $1 == --project-root ]]; then validation_project=$(realpath -- "$2"); else validation_storage=$(realpath -- "$2"); fi
     shift 2
 done
-if [[ $# -lt 4 || $1 != --output-root ]]; then
-    printf 'usage: tools/run-validation [--project-root DIR] [--storage-root DIR] [--retain-products] --output-root DIR LABEL TOOL [ARG...]\n       tools/run-validation [OPTIONS] --output-root DIR LABEL --command COMMAND [ARG...]\n' >&2
-    exit 2
-fi
-validation_output=$2
-if [[ $validation_output != /* ]]; then validation_output=$validation_storage/$validation_output; fi
-validation_output=$(realpath -m -- "$validation_output")
-validation_label=$3
-validation_tool=$4
-shift 4
 if [[ ! -f $validation_storage/docs/storage_cleanup_policy.json || ! -f $validation_storage/tools/clean-storage ]]; then
     printf 'invalid storage owner: %s\n' "$validation_storage" >&2; exit 2
 fi
-if [[ $validation_output != "$validation_storage"/local-state/validations/*/*/* || ! $validation_label =~ ^[a-zA-Z0-9_-]+$ ]]; then
-    printf 'managed output must be under %s/local-state/validations/SUITE/BATCH/RUN; got %s\n' "$validation_storage" "$validation_output" >&2; exit 2
-fi
-if [[ $validation_tool == --command ]]; then
-    if [[ $# == 0 ]]; then printf '%s\n' '--command requires a command' >&2; exit 2; fi
-elif [[ ! $validation_tool =~ ^[a-zA-Z0-9_]+$ || ! -f $validation_source/tools/$validation_tool.zig ]]; then
-    printf 'unknown validation tool: %s\n' "$validation_tool" >&2
-    exit 2
-fi
 validation_zig=${ZIG:-zig}
-if [[ $validation_tool == --command ]]; then
-    validation_command=("$@")
-else
-    validation_command=("$validation_zig" run -O ReleaseFast "$validation_source/tools/$validation_tool.zig" -- "$@")
-fi
 validation_bootstrap=$validation_storage/local-state/tmp/validation-tools
 for validation_dir in "$validation_storage/local-state" "$validation_storage/local-state/tmp" "$validation_bootstrap" "$validation_bootstrap/local-cache" "$validation_bootstrap/global-cache"; do
     if [[ -L $validation_dir ]]; then printf 'refusing symlink: %s\n' "$validation_dir" >&2; exit 2; fi
@@ -50,14 +26,6 @@ export ZLLVM_REQUIRE_MANAGED_STORAGE=1
 for validation_file in "$validation_bootstrap/build.lock" "$validation_bootstrap/run-checked" "$validation_bootstrap/run-checked.new"; do
     if [[ -L $validation_file ]]; then printf 'refusing symlink: %s\n' "$validation_file" >&2; exit 2; fi
 done
-# Retry completed work deferred by an earlier reader before this job takes its
-# lease. Cleanup uses its own maintenance context and the selected storage owner.
-# The collector still checks queued argv inputs, holds and current pins.
-if ! env -u ZLLVM_REQUIRE_MANAGED_STORAGE -u ZLLVM_EVIDENCE_ROOT -u ZLLVM_TEMPORARY_ROOT \
-    -u ZLLVM_RUN_ROOT -u ZLLVM_TEMP_ROOT ZLLVM_PROJECT_ROOT="$validation_storage" \
-    "$validation_source/tools/clean-storage" --minimal --apply; then
-    printf 'Storage cleanup before validation deferred; continuing with managed ownership.\n' >&2
-fi
 exec 9> "$validation_bootstrap/build.lock"
 flock --exclusive 9
 "$validation_zig" build-exe -O ReleaseFast --cache-dir "$validation_bootstrap/local-cache" --global-cache-dir "$validation_bootstrap/global-cache" \
@@ -65,7 +33,4 @@ flock --exclusive 9
 mv -- "$validation_bootstrap/run-checked.new" "$validation_bootstrap/run-checked"
 flock --unlock 9
 exec 9>&-
-# A waiting `zig run` parent retains the output path in its argv and looks like
-# a live consumer during the checked runner's completion collection.
-exec "$validation_bootstrap/run-checked" "${validation_retain[@]}" --output-root "$validation_output" "$validation_label" -- \
-    "${validation_command[@]}"
+exec "$validation_bootstrap/run-checked" --launch "$validation_source" "${validation_retain[@]}" "$@"
