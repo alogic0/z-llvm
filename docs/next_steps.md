@@ -1,5 +1,12 @@
 # Next steps
 
+**Local provider for the published G2 SDK.** Use the versioned `b2fc2e87`
+candidate to exercise the latest optimizer and emitter through G2's driver.
+The optimizer change saved **19.36 minutes (39.76%)** per invocation on Zig's
+complete application IR. The preceding `a710e01d` study measured whole-object
+emission and cold builds. A full cold build with both changes remains unmeasured.
+[Local installation](install_toolchain.md#local-provider-candidate-for-g2) · [Optimizer measurements](evidence/optimizer_verification_20261127.md)
+
 **Whole-object and cold-build transfer.** On the complete saved Zig module,
 the final provider at `a710e01d` saved 104–107 minutes against `2b63fc33`
 and emitted byte-identical objects in both run orders. One matched cold

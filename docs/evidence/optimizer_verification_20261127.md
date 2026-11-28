@@ -2,6 +2,8 @@
 
 Removing four redundant verification walks saved **19.36 minutes per optimizer invocation** on the complete Zig application module. Elapsed time fell **39.76%** across two matched comparisons in opposite orders. All four outputs were byte-identical.
 
+The [benchmark summary](optimizer_verification_20261127.summary.json) records the four raw elapsed times, run order, input and output hashes, measured provider identities and validation counts. The timed candidate was a patched tree based on `e3d436c6`. Its compiler and test sources were integrated at `b2fc2e87`.
+
 | Run order | Baseline | Candidate | Minutes saved | Reduction | Peak RSS, baseline / candidate |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Baseline first | 2,919.816 s | 1,768.750 s | 19.184 | 39.42% | 3,069,844 / 3,070,256 KiB |

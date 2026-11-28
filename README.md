@@ -77,9 +77,15 @@ helper passed all 17 integration gates, including 237 native regression
 cases in each of ReleaseFast, ReleaseSafe and ReleaseSmall.
 [Self-rebuild evidence](docs/evidence/llvm_free_self_rebuild_20261119.md) · [Current state and earlier qualifications](docs/current_state.md)
 
-For compiler time, generated-program runtime and binary sizes, see the
-[performance comparisons](docs/performance.md). The [next experiment](docs/next_steps.md)
-targets slow object emission in the self-built helper.
+Since G2, the provider at `a710e01d` cut the time to emit Zig's complete
+application object by **58.57%** against `2b63fc33`. One matched cold build pair
+per project saved **99.95 minutes for Zig** and **14.25 minutes for `z_llvm`**.
+A later optimizer change integrated at `b2fc2e87` saved **19.36 minutes
+(39.76%)** per invocation on Zig's complete application IR. The cold builds
+predate that change. [Emission and cold-build results](docs/evidence/whole_object_transfer_20261126.md)
+· [Optimizer results](docs/evidence/optimizer_verification_20261127.md)
+· [Provider candidate for G2](docs/install_toolchain.md#local-provider-candidate-for-g2)
+· [Generated-program runtime and binary sizes](docs/performance.md)
 
 ## Build and isolated tests
 

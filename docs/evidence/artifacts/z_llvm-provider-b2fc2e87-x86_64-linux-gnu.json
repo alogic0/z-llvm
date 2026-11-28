@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "run_id": "z_llvm-provider-b2fc2e87-x86_64-linux-gnu",
+  "command": [
+    "/pkg/bin/zig",
+    "build",
+    "install",
+    "--build-file",
+    "/src/z_llvm/build.zig",
+    "--prefix",
+    "/work/prefix",
+    "--cache-dir",
+    "/work/local",
+    "-j1",
+    "--verbose",
+    "--verbose-link",
+    "--summary",
+    "all",
+    "-Dtarget=x86_64-linux-gnu",
+    "-Dcpu=baseline",
+    "-Doptimize=ReleaseFast",
+    "-Dstrip=true",
+    "-Dzllvm-object-provider=/pkg/bin/z_llvm"
+  ],
+  "source_revision": "b2fc2e875c83def66dc0e9eaa3b8d0e95ef3a446",
+  "compiler": "Published Zig 0.17.0 G2 SDK, driver and object provider, baseline x86_64-linux-gnu",
+  "inputs": [
+    {
+      "name": "g2-sdk-archive",
+      "identity": "f7f2c83a43475c775e0da17bec9d8fa88a0d2df696ba395240959488a08270c9"
+    },
+    {
+      "name": "g2-driver",
+      "identity": "f8b24bfd4613325a9b25abd6d912c6174ae3d341a3d1722bdf835cd7f66f39f4"
+    },
+    {
+      "name": "g2-object-provider",
+      "identity": "771baaa8526d927d5f4b2389ec7086f18f1b017110e72865c1012dec02a670a4"
+    },
+    {
+      "name": "provider-executable",
+      "identity": "d70dcb65c1868db52edeaa4c8d5e8e94e2f5acd49fe1244315e333db2609305e"
+    }
+  ],
+  "result": "Versioned local provider candidate. The G2 driver invoked the extracted provider for application and compiler runtime, linked with its native linker, and the executable printed hello.",
+  "artifacts": [
+    {
+      "name": "z_llvm-provider-b2fc2e87-x86_64-linux-gnu.tar.zst",
+      "sha256": "d8bc995f7deffeb132d0bd2206062ae242556ed5b46727cb5cb456e73ca77724",
+      "bytes": 8397255
+    }
+  ]
+}

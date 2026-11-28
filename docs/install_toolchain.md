@@ -30,6 +30,43 @@ SUMS
 )
 ```
 
+## Local provider candidate for G2
+
+The local `b2fc2e87` candidate packages the `z_llvm` executable for baseline
+x86_64-linux-gnu. Use it with the published G2 driver and SDK installed above.
+The archive is available from the development workspace's local artifact store.
+Its [candidate manifest](evidence/artifacts/z_llvm-provider-b2fc2e87-x86_64-linux-gnu.json)
+records the source revision, builder identities, executable checksum and archive
+checksum. The [optimizer report](evidence/optimizer_verification_20261127.md)
+identifies the separate provider binaries used for timing.
+
+Run the following commands from the repository root. The default archive
+path names the retained copy on the development machine. On another machine,
+set `provider_archive` to the copy you transferred and `sdk` to your extracted G2 SDK.
+
+```sh
+set -eu
+provider_archive=${provider_archive:-local-state/validations/g2-provider-candidate-20261128/batch-01/package-01/z_llvm-provider-b2fc2e87-x86_64-linux-gnu.tar.zst}
+sdk="${sdk:-$HOME/zig-zllvm-0.17.0-g2}"
+candidate="${candidate:-$HOME/z_llvm-provider-b2fc2e87-x86_64-linux-gnu}"
+archive_sha=d8bc995f7deffeb132d0bd2206062ae242556ed5b46727cb5cb456e73ca77724
+binary_sha=d70dcb65c1868db52edeaa4c8d5e8e94e2f5acd49fe1244315e333db2609305e
+printf '%s  %s\n' "$archive_sha" "$provider_archive" | sha256sum -c -
+mkdir "$candidate"
+tar --zstd -xf "$provider_archive" -C "$candidate"
+printf '%s  %s\n' "$binary_sha" "$candidate/bin/z_llvm" | sha256sum -c -
+"$sdk/bin/zig" build-exe test/zig/integrated/std_debug_hello.zig \
+  -O ReleaseFast -target x86_64-linux-gnu -mcpu=baseline \
+  -fllvm -fno-libllvm -fno-lld --zllvm-object-provider "$candidate/bin/z_llvm" \
+  -femit-bin=./hello
+./hello
+```
+
+The program prints `hello` on standard error. Use the same absolute candidate
+path for `--zllvm-object-provider` on subsequent compilations. When copying
+the archive to another machine, include the manifest and use its SHA-256
+values for both checks.
+
 ## Build from the pinned sources
 
 Start in an empty directory with Git, curl and zstd installed. The release

@@ -15,10 +15,24 @@ registry cases in each of ReleaseFast, ReleaseSafe and ReleaseSmall.
 [Package manifest](evidence/artifacts/zig-z_llvm-releasefast-x86_64-linux-gnu-20261119.json)
 · [Extract and use the toolchain](evidence/llvm_free_self_rebuild_20261119.md#using-the-package)
 
-The proposed follow-up targets a compile-time regression on the
-`pointer_constants.ll` fixture. Direct emission with G2 took 209.2 seconds
-for the same object G1 emitted in 19.1 seconds.
-[Profile and measurements](evidence/llvm_free_self_rebuild_20261119.md#pointer-constants-emission-time) · [Experiment and acceptance criteria](plans/2026-11-20-x86_64-pointer-constants-compile-time.md)
+## Provider development since G2
+
+The `a710e01d` provider emitted the complete Zig application object in about
+75 minutes, against 179–182 minutes at `2b63fc33`. All four objects matched
+byte for byte, and pooled elapsed time fell **58.57%**. In one cold ReleaseFast
+pair per project, Zig took **99.95 minutes less (42.49%)** and `z_llvm` took
+**14.25 minutes less (28.10%)**. [Emission and full-build comparisons](evidence/whole_object_transfer_20261126.md)
+
+The later optimizer change integrated at `b2fc2e87` removes four redundant
+verification walks. Optimizing Zig's complete Builder IR took about 29 minutes,
+down from about 49 minutes, with identical output in both run orders.
+The **39.76%** reduction measures one optimizer invocation. The cold-build
+figures above apply to the earlier emitter changes. [Optimizer measurements](evidence/optimizer_verification_20261127.md)
+· [Local provider candidate and installation](install_toolchain.md#local-provider-candidate-for-g2)
+
+The earlier pointer-constants investigation also closed. Skipping a futile
+lookup cut median direct emission from 195.196 s to 15.937 s on that fixture.
+[Experiment outcome](plans/2026-11-20-x86_64-pointer-constants-compile-time.md)
 
 ## Earlier compiler-object and upstream behavior qualification
 

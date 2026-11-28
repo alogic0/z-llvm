@@ -1,0 +1,35 @@
+{
+  "workload": "Zig compiler application Builder IR, baseline x86_64-linux-gnu, ReleaseFast",
+  "zig_source_commit": "bd0e36fadb55abd10f502dac3d194488ff861ab8",
+  "g2_sdk_archive_sha256": "f7f2c83a43475c775e0da17bec9d8fa88a0d2df696ba395240959488a08270c9",
+  "argv_after_provider_input_path_normalized": ["--passes=zig-release-fast-accepted", "--input-limit=305089487", "zig.builder.ll"],
+  "clock": "process launch through exit, fresh process on CPU 6, including reading Builder IR and writing optimized IR",
+  "input": {"bytes": 305089486, "sha256": "97e7198d1f681c2f329a36efbe22822e270e91f18c225582ed7f3a536f67f981"},
+  "output_each_run": {"bytes": 291591339, "sha256": "e8ce049048c137d8722ae3f07606c2136ca7fe8d590f2dd4ef0d1a01df9218a1"},
+  "baseline": {
+    "source_commit": "e3d436c668cfa3e7a3e84bee0d4141defa3e550b",
+    "executable_sha256": "56fa480b07ef2122278d1e82ad1fc92713cf8a84944107d65bb4c8f1458671a7"
+  },
+  "candidate": {
+    "base_commit": "e3d436c668cfa3e7a3e84bee0d4141defa3e550b",
+    "timed_git_tree": "af6602bb5a1e5c00bbdbed76d6719af25877150e",
+    "executable_sha256": "b26a0bacaa243e4e5438c45b984ba6c041bf19acceb3cbb10d1e4556eab69b7d",
+    "integrated_commit": "b2fc2e875c83def66dc0e9eaa3b8d0e95ef3a446",
+    "shared_src_tree": "dfcd5c12b331b9d7eda262bfb966305ebaf737f4",
+    "shared_test_tree": "da8f80c51fa448665d20e6d1549b94d3cf232b6a"
+  },
+  "runs_in_order": [
+    {"pair": 1, "provider": "baseline", "elapsed_ns": 2919816185721, "peak_rss_kib": 3069844},
+    {"pair": 1, "provider": "candidate", "elapsed_ns": 1768749947937, "peak_rss_kib": 3070256},
+    {"pair": 2, "provider": "candidate", "elapsed_ns": 1749539820733, "peak_rss_kib": 3070140},
+    {"pair": 2, "provider": "baseline", "elapsed_ns": 2921118966430, "peak_rss_kib": 3070532}
+  ],
+  "pooled_elapsed_reduction_percent": 39.764958,
+  "validation": {
+    "complete_outputs_equal_to_reference": 4,
+    "matched_cli_cases": 27,
+    "unit_tests_passed": {"Debug": 2551, "ReleaseFast": 2551},
+    "compilation_contract": "passed",
+    "readiness": {"matched_abi_cases": 60, "accepted_zig_corpus_rows": 33, "behavioral_observations": 6528, "local_failures": 0}
+  }
+}
