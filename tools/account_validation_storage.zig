@@ -245,6 +245,7 @@ pub fn account(r: *R, owner: []const u8, readback: []const u8, expected: usize, 
 pub fn main(init: std.process.Init) !void {
     var c = try u.Context.init(init);
     const args = try init.minimal.args.toSlice(c.a);
+    if (args.len >= 2 and eq(u8, args[1], "reconcile")) return @import("validation/reconcile_storage.zig").run(&c, args[2..]);
     if (args.len >= 2 and eq(u8, args[1], "verify-pairs")) return pairs.run(&c, args[2..]);
     if (args.len == 5 and eq(u8, args[1], "observe")) {
         var r = try R.init(&c, args[2], args[4]);

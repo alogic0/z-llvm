@@ -28,6 +28,24 @@ For a single workspace released to automatic collection, the native observer wai
 
 Use an absolute path for the new observation directory. The observer limits the search to transactions newer than the managed stage start. Physical removal, a flushed journal and intermediate report states can occur separately. The observer publishes `removed.json` after exactly one completed apply report matches the root and the maintained layout, action, journal and allocation checks pass.
 
+### Reconcile a whole batch
+
+Use `reconcile` when a batch needs an ordered storage ledger across native collector transactions. The command takes the storage project, batch, scope, new output directory, discovery mode and inclusive transaction time floor. Run the accounting stage outside the measured batch so its own active workspace stays outside discovery. The new output directory's parent must exist. The batch and time-marker file can be project-relative or absolute under the specified storage project.
+
+```bash
+out=local-state/validations/example-accounting/batch-01/interim-01
+final_out=local-state/validations/example-accounting/batch-01/final-01
+tools/run-validation --output-root "$out" checks account_validation_storage \
+  reconcile "$PWD" "$batch" interim "$out/account" direct --since-ns 1795858600000000000
+
+tools/run-validation --output-root "$final_out" checks account_validation_storage \
+  reconcile "$PWD" "$batch" final "$final_out/account" recursive --since-file "$batch/bundle-01/retention.md"
+```
+
+`direct` selects `*/checks.storage-layout.json` and sorts the full paths bytewise, skipping hidden stage directories. `recursive` uses `zigrep --no-config --hidden --no-ignore --files -g '*.storage-layout.json'` and preserves its order in `layouts.txt`. Both modes take either floor. The file-based floor truncates the marker's modification time to whole Unix seconds, then converts to nanoseconds.
+
+The output directory must be disjoint from the declared workspaces. Its parent is opened without following symlinks. The command publishes the directory once both ledgers are ready. `SCOPE-storage.jsonl` contains a row for each layout. `SCOPE-removals.jsonl` contains its removed rows in the same order, with each allocation count taken from the verified native action and journal. A present workspace retains its layout state and lifetime in interim scopes. The literal scope `final` requires physical absence and exactly one verified removal for every layout. An empty discovery, conflicting evidence or existing destination fails the command. Standard output contains one `true` for each verified removal, followed by counts grouped by disposition.
+
 ## Publish and recheck a receipt
 
 The publisher evaluates the named policy in process using the pinned query library. Each `--bind` captures a member through the file audit library, compares those bytes with the member's size and SHA-256, then frames that same buffer as a JSON sequence. Each evaluation records its status, policy snapshot, input identity, stdout and diagnostic in the new work directory.

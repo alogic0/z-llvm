@@ -47,12 +47,12 @@ pub fn verifiedRow(r: anytype, l: Layout, report: []const u8, journal: []const u
     return row;
 }
 
-const Direct = struct {
+pub const Direct = struct {
     c: *u.Context,
     project: []const u8,
     status: u8 = 1,
 
-    fn relative(r: Direct, arg: []const u8) []const u8 {
+    pub fn relative(r: Direct, arg: []const u8) []const u8 {
         const base = std.mem.trimEnd(u8, r.project, "/");
         if (arg.len > base.len and std.mem.startsWith(u8, arg, base) and arg[base.len] == '/') return arg[base.len + 1 ..];
         return arg;
@@ -70,7 +70,7 @@ const Direct = struct {
         return r.command(argv, null);
     }
 
-    fn command(r: *Direct, argv: []const []const u8, input: ?[]const u8) ![]const u8 {
+    pub fn command(r: *Direct, argv: []const []const u8, input: ?[]const u8) ![]const u8 {
         const c = r.c;
         // Anonymous input keeps the verifier read-only and avoids argv size
         // limits on large ledgers and audit snapshots.
@@ -141,7 +141,7 @@ const Direct = struct {
         }
     }
 
-    fn pair(r: *Direct, layout_arg: []const u8, report_arg: []const u8) ![]const u8 {
+    pub fn pair(r: *Direct, layout_arg: []const u8, report_arg: []const u8) ![]const u8 {
         const l = try layoutPath(r.c, r.relative(layout_arg));
         const report = r.relative(report_arg);
         if (!reportName(report)) return error.InvalidCollectorPath;
