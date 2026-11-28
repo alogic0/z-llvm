@@ -8,22 +8,14 @@ const closure = @import("validation/storage_closure.zig");
 const eq = std.mem.eql;
 const dirname = std.fs.path.dirname;
 const basename = std.fs.path.basename;
-const prefix = "local-state/retirements/automatic-storage-cleanup/";
+const pairs = @import("validation/provider_switch_pairs.zig");
+const prefix = pairs.prefix;
+const Layout = pairs.Layout;
 const Report = struct { path: []const u8, identity: u.Value, document: u.Value };
 const Reports = std.StringArrayHashMapUnmanaged(Report);
 
-fn reportName(path: []const u8) bool {
-    if (path.len <= prefix.len + "/report.json".len or !std.mem.startsWith(u8, path, prefix) or !std.mem.endsWith(u8, path, "/report.json")) return false;
-    var parts = std.mem.splitScalar(u8, path[prefix.len .. path.len - "/report.json".len], '-');
-    for (0..2) |_| {
-        const part = parts.next() orelse return false;
-        if (part.len == 0) return false;
-        for (part) |ch| if (!std.ascii.isDigit(ch)) return false;
-    }
-    return parts.next() == null;
-}
 fn readReport(r: *R, path: []const u8) !Report {
-    if (!reportName(path)) return error.InvalidCollectorPath;
+    if (!pairs.reportName(path)) return error.InvalidCollectorPath;
     const bytes = try r.read(path);
     const document = (try j.parse(r.c.a, bytes)).value;
     const identity = try u.toValue(r.c.a, .{ .path = path, .bytes = bytes.len, .sha256 = try u.digestBytes(r.c.a, bytes) });
@@ -59,44 +51,26 @@ fn discover(r: *R, reports: *Reports, directory: []const u8, log: []const u8) !v
         var lines = std.mem.splitScalar(u8, bytes, '\n');
         while (lines.next()) |line| {
             const at = std.mem.lastIndexOf(u8, line, prefix) orelse continue;
-            if (reportName(line[at..])) try addReport(r, reports, line[at..]);
+            if (pairs.reportName(line[at..])) try addReport(r, reports, line[at..]);
         }
     }
 }
-const Layout = struct { path: []const u8, stage: []const u8, key: []const u8, root: []const u8 };
 fn layoutInfo(r: *R, group: []const u8, path: []const u8) !Layout {
-    const stage = dirname(path) orelse return error.InvalidLayout;
-    if (!records.policy.candidate(stage) or !eq(u8, dirname(stage) orelse "", group)) return error.WrongStage;
-    const suffix = ".storage-layout.json";
-    const file = basename(path);
-    if (!std.mem.endsWith(u8, file, suffix) or file.len == suffix.len) return error.InvalidLayout;
-    const key = file[0 .. file.len - suffix.len];
-    for (key) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '_' and ch != '-') return error.InvalidLayout;
-    const root = try r.c.fmt("local-state/tmp/validations/{s}/.workspaces/{s}", .{ stage["local-state/validations/".len..], key });
+    const l = try pairs.layoutPath(r.c, path);
+    if (!eq(u8, dirname(l.stage) orelse "", group)) return error.WrongStage;
     const v = try r.load(path);
-    if (!eq(u8, try j.str(v, "schema"), "zllvm-storage-workspace-v1") or !eq(u8, try j.str(v, "key"), key) or
-        !eq(u8, try j.str(v, "temporary_root"), root) or !eq(u8, try j.str(v, "evidence_root"), stage)) return error.LayoutScope;
-    return .{ .path = path, .stage = stage, .key = key, .root = root };
+    if (!eq(u8, try j.str(v, "schema"), "zllvm-storage-workspace-v1") or !eq(u8, try j.str(v, "key"), l.key) or
+        !eq(u8, try j.str(v, "temporary_root"), l.root) or !eq(u8, try j.str(v, "evidence_root"), l.stage)) return error.LayoutScope;
+    return l;
 }
 fn removedRow(r: *R, l: Layout, report: Report, index: usize) !u.Value {
     const journal = try r.c.fmt("{s}/actions.jsonl", .{dirname(report.path).?});
     const journal_id = try r.identity(journal);
     const layout_id = try r.identity(l.path);
-    const bytes = try r.filter("-e", "provider_switch_storage/workspace.jqz", &.{
-        .{ "--slurpfile", "layout", try r.path(l.path) },
-        .{ "--arg", "root", l.root },
-        .{ "--arg", "key", l.key },
-        .{ "--arg", "evidence", l.stage },
-        .{ "--arg", "producer", l.path },
-        .{ "--arg", "report", report.path },
-        .{ "--arg", "journal_path", journal },
-        .{ "--argjson", "index", try r.c.fmt("{d}", .{index}) },
-        .{ "--arg", "layout_hash", try j.str(layout_id, "sha256") },
-        .{ "--arg", "report_hash", try j.str(report.identity, "sha256") },
-        .{ "--arg", "journal_hash", try j.str(journal_id, "sha256") },
-    }, &.{try r.path(report.path)});
+    const bytes = try pairs.verifiedRow(r, l, report.path, journal, index, .{
+        try j.str(layout_id, "sha256"), try j.str(report.identity, "sha256"), try j.str(journal_id, "sha256"),
+    });
     const row = (try j.parse(r.c.a, bytes)).value;
-    _ = try r.query(&.{ "jqz", "--ndjson", "-se", "--argjson", "row", bytes, "-f", try r.rule("provider_switch_storage/journal.jqz"), try r.path(journal) });
     if (!j.eql(journal_id, try r.identity(journal)) or !j.eql(layout_id, try r.identity(l.path)) or
         !j.eql(report.identity, try r.identity(report.path))) return error.StorageEvidenceChanged;
     return row;
@@ -125,7 +99,7 @@ pub fn observeOnce(r: *R, path: []const u8) !?[]const u8 {
         const stamp = std.fmt.parseInt(i128, entry.name[0..dash], 10) catch continue;
         if (stamp <= since) continue;
         const candidate = try r.c.fmt("{s}{s}/report.json", .{ prefix, entry.name });
-        if (!reportName(candidate)) continue;
+        if (!pairs.reportName(candidate)) continue;
         // A directory can exist before the collector publishes its first report.
         var scratch = std.heap.ArenaAllocator.init(r.c.gpa);
         defer scratch.deinit();
@@ -271,6 +245,7 @@ pub fn account(r: *R, owner: []const u8, readback: []const u8, expected: usize, 
 pub fn main(init: std.process.Init) !void {
     var c = try u.Context.init(init);
     const args = try init.minimal.args.toSlice(c.a);
+    if (args.len >= 2 and eq(u8, args[1], "verify-pairs")) return pairs.run(&c, args[2..]);
     if (args.len == 5 and eq(u8, args[1], "observe")) {
         var r = try R.init(&c, args[2], args[4]);
         return observe(&r, args[3]);
