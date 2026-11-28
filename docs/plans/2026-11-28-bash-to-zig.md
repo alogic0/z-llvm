@@ -1,0 +1,21 @@
+# Bash-to-Zig implementation and verification
+
+Oleg requested implementation and independent review of the Bash inventory at revision `9d6ea3ce`. The first three work packages have separate implementation owners. Each owner delivers code, focused regression fixtures and a managed receipt. The coordinator reviews the diff, checks positive and adverse outcomes against the original CLI and records the final workspace dispositions.
+
+| Order | Work package | Acceptance gate |
+| --- | --- | --- |
+| 1 | Add explicit layout/report pairs to the existing Zig storage accounting tool. Keep the provider-switch verifier entry point. | Compare the ledger with Bash using recorded and synthetic transactions. Check action and journal binding, duplicate or missing actions, changed identities, inaccessible ancestors, already-present and dangling-link roots, exact integers, and error diagnostics. Preserve the existing accounting modes. |
+| 2 | Move the trace auditor's CLI fixture to Zig. | Through the public wrapper, exercise six streams and check independent SHA-256, classifications, counts, symlink refusal and output preservation on overwrite. |
+| 3 | Move archival fixture supervision into Zig. | Exercise the actual pinned Docker image, read-only mounts, private tmpfs and owner lock. Check interruption status 137 for the owner, 143 for the container, absence by container ID, real private qualification and child status propagation. |
+| 4 | Use a native publisher for fresh quoted-scan packets. | Compare receipt bytes and digest against the previous publisher on the same frozen inputs, repeat publication, and reject changed inputs, conflicting output and bad query inputs. Preserve the byte-bound publisher and query revisions that sealed packets reference. |
+| 5 | Move managed validation and cleanup command policy into Zig behind stable bootstrap entry points. | Use disjoint synthetic storage owners to exercise command argv, detached source roots, inherited caches, pre-collection, locks, release requests, status precedence and terminal maintenance. Qualify the combined launchers before installing the new entry points in the live checkout. |
+
+The provider-switch link/measure experiment and the optimizer provider-build study are historical consumers. A new experiment using those recipes triggers the driver and provider-PID follow-ups. Existing sealed receipts, pinned sampling helpers and historical stage copies are replay inputs. The eleven native migration wrappers and the storage-closure compiler bootstrap continue serving their existing callers.
+
+## Managed validation and storage
+
+Use change-impact validation with the pinned Zig. The evidence root is `local-state/validations/bash-to-zig-20261128/batch-01`. Each attempt gets a fresh stage with its own `retention.md`, native result and logs. Use `tools/run-validation` for all builds and fixtures. Executables, compiler caches, temporary packets and deliberately malformed fixture trees belong to the stage's workspace. Tear down synthetic traps and aliases after testing. A failed workspace remains until diagnosis and explicit release. Keep small receipts, parity results and case diagnostics in the evidence root. Existing archived packets have independent retention.
+
+Use focused fixtures while the SDK distribution run is active. The coordinator checks native and outer statuses, follows up on deferred collection and records either native physical removals or a named live reader and the next collection boundary. The coordinator also checks changes to launcher interfaces against the existing storage CLI tests before integrating them.
+
+The storage agent owns the ledger. The trace agent owns the trace fixture and then the quoted-scan publisher. The archive agent owns Docker supervision. At Oleg’s request, agent `01a20bb4-28de-75d2-82eb-4b09c5429cc1` takes over the launcher implementation in the detached checkout `local-state/worktrees/launcher-policy-20261128`. The four implementation assignments use CPU sets 2/10, 3/11, 4/12 and 5/13 respectively. Agent `01a20bb4-0ac2-7f41-b97f-57907329fc0a` independently reviews the ledger, trace, archive and publisher evidence. The coordinator owns integration and final readback. The SDK validation retains its own lease and schedule.
