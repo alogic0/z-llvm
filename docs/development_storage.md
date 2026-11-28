@@ -163,12 +163,15 @@ Run `tools/check-storage-closure PROJECT_ROOT STORAGE_JSON OWNER_DIR` with the p
 
 The checker honors `ZIG_LOCAL_CACHE_DIR` and `ZIG_GLOBAL_CACHE_DIR` independently. Each unset path defaults to the corresponding `local-cache` or `global-cache` under `local-state/tmp/validation-tools`. Set `ZLLVM_STORAGE_ROOT` when the storage owner differs from the checkout containing the checker. Standalone use after workspace closure shares this bootstrap and its build lock with `tools/run-validation`, including when launched from a packet directory.
 
-For a fresh fixed-input quoted-scan packet, set `project`, `packet` and `owner` to absolute paths. Stage the publisher and its five query files alongside the completed evidence. A successful invocation prints the receipt SHA-256. Re-entry verifies membership, live hashes and agreement with a freshly constructed receipt.
+For a fresh fixed-input quoted-scan packet, set `project`, `packet` and `owner` to absolute paths. Stage the Zig publisher, the historical freezer and the five query files alongside the completed evidence. Choose an unused `SUITE/BATCH/RUN` directory for each invocation, including re-entry, and declare the compiler and cache lifetime in its retention note. A successful publisher prints the receipt SHA-256 to the managed log. Re-entry verifies membership, live hashes and agreement with a freshly constructed receipt.
 
 ```bash
+publication_run="$project/local-state/validations/quoted-scan-publication/batch-01/publish-01"
 cp "$project/tools/publish-quoted-scan-receipt" "$packet/freeze.sh"
+cp "$project/tools/publish_quoted_scan_receipt.zig" "$packet/freeze.zig"
 cp "$project"/tools/validation/quoted_scan_receipt/*.jqz "$packet/"
-(cd "$packet" && "$project/tools/publish-quoted-scan-receipt" "$project" . "$owner")
+"$project/tools/run-validation" --output-root "$publication_run" publish \
+    publish_quoted_scan_receipt "$project" "$packet" "$owner"
 ```
 
 The publisher uses jqz 0.38.0 or later and `zig-file-audit` on PATH. Set `ZIG_FILE_AUDIT` to the executable's absolute path when it is installed outside PATH. File comparison failures report the offending receipt entry on stderr and exit 1. Preserve jqz exit 2 for input or query errors. Replay a sealed packet with its recorded publisher and query revision. [jqz receipt workflow](jqz-and-zigrep-workflow.md#receipt-checks-with-jqz-038)
