@@ -326,7 +326,8 @@ fn stageStackArguments(selector: *ComposedBlockSelector, call: ir.CallInst, layo
         var source_arg = arg;
         if (byval != null) source_arg.attrs = null;
         if (!constant_pair) if (try lowerDirectCallArg(selector, source_arg, .rdi)) |diagnostic| return diagnostic;
-        if (byval != null) try selector_state.clobberAccumulator(selector);
+        // Both call paths preserve live caller-clobbered values and all simultaneous
+        // inputs before staging. Each byval word can use RAX as an unbound scratch.
         for (0..byval orelse if (pair) @as(usize, 2) else 1) |word| {
             if (split and word == 0) continue;
             var source: ArgReg = if (pair and word == 1) .rsi else .rdi;

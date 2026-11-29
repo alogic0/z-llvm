@@ -152,7 +152,7 @@ test "split SSE aggregate return materialization is alias safe" {
         },
     } });
 
-    try selector_aggregate.emitReturn(&block_selector, .{ .named = "pair" }, .split_f64x2);
+    try std.testing.expectEqual(@as(?ir.Value, null), try selector_aggregate.emitReturn(&block_selector, .{ .named = "pair" }, .split_f64x2));
     try std.testing.expectEqualSlices(machine.Instruction, &.{
         .{ .movapd_xmm = .{ .dst = .xmm2, .src = .xmm1 } },
         .{ .movapd_xmm = .{ .dst = .xmm1, .src = .xmm0 } },
