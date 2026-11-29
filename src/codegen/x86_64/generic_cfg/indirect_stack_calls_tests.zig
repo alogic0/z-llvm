@@ -142,3 +142,31 @@ test "call ABI indirect unsupported envelopes roll back without publishing machi
         try std.testing.expectEqual(@as(usize, 0), output.owned_labels.items.len);
     }
 }
+
+test "byval argument staging preserves an accumulator result across the next call" {
+    const Payload = extern struct { a: u64, b: u64, c: u64 };
+    const Callback = struct {
+        fn sum(value: Payload, incoming: u64) callconv(.c) u64 {
+            return value.a +% (value.b *% value.c) +% incoming;
+        }
+    };
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\define i64 @test(ptr %first, ptr %second, ptr %data, i64 %x) {
+        \\entry:
+        \\ %live = call i64 %first(i64 %x, i64 17)
+        \\ %answer = call i64 %second(ptr byval({i64,i64,i64}) align 8 %data, i64 %live)
+        \\ %sum = add i64 %answer, %live
+        \\ ret i64 %sum
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    const code = try executable(module);
+    defer std.posix.munmap(code);
+    const run: *const fn (*const @TypeOf(callback), *const @TypeOf(Callback.sum), *const Payload, u64) callconv(.c) u64 = @ptrCast(code.ptr);
+    const data: Payload = .{ .a = 17, .b = 3, .c = 11 };
+    for ([_]u64{ 0, 27, 1 << 63, std.math.maxInt(u64) }) |x| {
+        const live = callback(x, 17);
+        try std.testing.expectEqual(Callback.sum(data, live) +% live, run(callback, Callback.sum, &data, x));
+    }
+}
