@@ -25,6 +25,35 @@ pub const Layout = struct {
     stack_words: usize = 0,
 };
 
+pub fn nativeCC(cc: ?[]const u8) bool {
+    return cc == null or std.mem.eql(u8, cc.?, "ccc");
+}
+
+/// Whole-word byval payloads occupy the caller's outgoing stack area; the
+/// formal pointer denotes this private copy. Admit native flat record/array
+/// layouts whose object extent we can copy without reading past its end.
+pub fn byvalWords(ty: ir.Type, attrs: ?[]const u8, context: ?*const @import("../machine.zig").ReadOnlyModuleContext) ?usize {
+    if (ty != .ptr) return null;
+    var text = attrs orelse return null;
+    if (std.mem.startsWith(u8, text, "noundef ")) text = std.mem.trimStart(u8, text["noundef ".len..], " \t");
+    if (!std.mem.startsWith(u8, text, "byval(")) return null;
+    const end = std.mem.indexOfScalar(u8, text, ')') orelse return null;
+    const payload = std.mem.trim(u8, text["byval(".len..end], " \t");
+    if (payload.len < 2 or (payload[0] != '{' and payload[0] != '[') or std.mem.indexOfAny(u8, payload, "<%") != null) return null;
+    const rest = std.mem.trim(u8, text[end + 1 ..], " \t");
+    if (rest.len != 0) {
+        if (!std.mem.startsWith(u8, rest, "align ")) return null;
+        const alignment = std.fmt.parseUnsigned(u32, std.mem.trim(u8, rest["align ".len..], " \t"), 10) catch return null;
+        if (alignment == 0 or alignment > 8 or !std.math.isPowerOfTwo(alignment)) return null;
+    }
+    const payload_ty: ir.Type = .{ .aggregate = payload };
+    const storage = @import("storage_layout.zig");
+    const layout = storage.query(null, payload_ty) orelse return null;
+    if (layout.alignment > 8 or layout.bytes == 0 or layout.bytes % 8 != 0 or layout.bytes / 8 > max_stack_words) return null;
+    if (context != null and !std.meta.eql(layout, storage.query(context, payload_ty) orelse return null)) return null;
+    return layout.bytes / 8;
+}
+
 pub fn scalar(ty: ir.Type) bool {
     return ty == .ptr or ty.eql(.{ .int = 32 }) or ty.eql(.{ .int = 64 });
 }
@@ -43,6 +72,11 @@ fn integerLayout(items: anytype) ?Layout {
     var next_register: usize = 0;
     var next_sse: usize = 0;
     for (items, 0..) |item, index| {
+        if (byvalWords(item.ty, item.attrs, null)) |count| {
+            result.locations[index] = .{ .stack = result.stack_words };
+            result.stack_words += count;
+            continue;
+        }
         if (sysv.isScalarSseAbiType(item.ty) or sysv.isVector128AbiType(item.ty)) {
             // SSE stack overflow remains a separate, closed contract.
             if (item.abi_x87_memory or next_sse >= 8) return null;
@@ -72,7 +106,7 @@ fn integerLayout(items: anytype) ?Layout {
             result.stack_words += width;
         }
     }
-    return result;
+    return if (result.stack_words <= max_stack_words) result else null;
 }
 
 pub fn parameters(function: ir.Function) ?Layout {
@@ -170,4 +204,19 @@ test "integer stack ABI retains the source width's independent word locations" {
     try std.testing.expectEqual(@as(usize, 1), unaligned.locations[7].stack);
     try std.testing.expectEqual(@as(usize, 3), unaligned.locations[8].stack);
     try std.testing.expectEqual(@as(usize, 4), unaligned.stack_words);
+}
+
+test "byval records occupy caller-owned stack words and preserve following GP registers" {
+    var args: [9]ir.CallArg = @splat(.{ .ty = .{ .int = 64 }, .value = .{ .int = 0 } });
+    args[1] = .{ .ty = .ptr, .value = .{ .named = "large" }, .attrs = "byval({ i64, i64, i64 }) align 8" };
+    args[8] = .{ .ty = .ptr, .value = .{ .named = "mixed" }, .attrs = "noundef byval({ i64, double })" };
+    const call: ir.CallInst = .{ .callee = "test", .ret_ty = .void, .args = .fromOwnedSlice(&args) };
+    const layout = callLayout(call).?;
+    try std.testing.expectEqual(@as(usize, 0), layout.locations[1].stack);
+    try std.testing.expectEqual(@as(usize, 1), layout.locations[2].register);
+    try std.testing.expectEqual(@as(usize, 3), layout.locations[7].stack);
+    try std.testing.expectEqual(@as(usize, 4), layout.locations[8].stack);
+    try std.testing.expectEqual(@as(usize, 6), layout.stack_words);
+    for ([_][]const u8{ "byval({ i32 })", "byval({ i64 }) align 16", "byval({ i64 }) inreg", "byval(<{ i64 }>)", "byval(%unknown)" }) |attrs|
+        try std.testing.expect(byvalWords(.ptr, attrs, null) == null);
 }

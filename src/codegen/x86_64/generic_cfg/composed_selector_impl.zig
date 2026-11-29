@@ -121,11 +121,14 @@ pub fn tryLowerComposedCfgWithContextAndAddressDependencies(
 pub fn tryLowerComposedCfgObserved(
     allocator: std.mem.Allocator,
     machine: *MachineFunction,
-    function: ir.Function,
+    source: ir.Function,
     module_context: ?*const x86_64_types.ReadOnlyModuleContext,
     dependency_domain: *AddressDependencyDomain,
     observer: ?*@import("rejection_observer.zig").Observer,
 ) !SelectionResult {
+    var physical = try physicalSretResult(allocator, source);
+    defer if (physical) |*view| view.blocks.deinit(allocator);
+    const function = physical orelse source;
     if (!isComposedCfgReturnType(function.ret_ty)) return unsupported(.{ .no_emitter = "stage2-ret-type" });
     if (function.blocks.items.len == 0) return unsupported(.{ .unsupported_control_flow = "stage2-empty-function" });
     if (function.blocks.items.len > stage2_max_blocks) return unsupported(.{ .no_spill_envelope = "stage2-block-count" });
@@ -213,18 +216,83 @@ pub fn tryLowerComposedCfgObserved(
     return .selected;
 }
 
+/// SysV requires the hidden result pointer in RAX at every normal return.
+/// Model that physical use before liveness so a call, store, or branch in the
+/// body cannot consume its last home. The public IR signature remains void.
+fn physicalSretResult(a: std.mem.Allocator, source: ir.Function) !?ir.Function {
+    if (source.ret_ty != .void or source.params.items.len == 0) return null;
+    const hidden = source.params.items[0];
+    if (hidden.ty != .ptr) return null;
+    const attrs = hidden.attrs orelse return null;
+    if (std.mem.indexOf(u8, attrs, "sret(") == null) return null;
+    var rest = std.mem.trim(u8, attrs, " \t");
+    while (rest.len != 0) {
+        const end = @import("../../../ir/parser_syntax.zig").findTopLevelTokenEnd(rest) orelse return null;
+        if (end == 0) return null;
+        if (std.mem.startsWith(u8, rest[0..end], "sret(")) break;
+        rest = std.mem.trimStart(u8, rest[end..], " \t");
+    } else return null;
+    if (!stack_arguments.nativeCC(source.calling_conv)) return null;
+    var view = source;
+    view.ret_ty = .ptr;
+    view.blocks = try source.blocks.clone(a);
+    for (view.blocks.items) |*block| {
+        const term = block.terminator orelse continue;
+        if (term == .ret) block.terminator = .{ .ret = .{ .ty = .ptr, .value = .{ .named = hidden.name }, .metadata = term.ret.metadata } };
+    }
+    return view;
+}
+
+test "SysV sret keeps the original result address live at each return" {
+    const input =
+        \\define void @write_result(ptr sret({ i64, i64, i64 }) %out, i64 %v) {
+        \\entry:
+        \\ %check = icmp eq i64 %v, 0
+        \\ br i1 %check, label %zero, label %nonzero
+        \\zero:
+        \\ store i64 17, ptr %out, align 8
+        \\ ret void
+        \\nonzero:
+        \\ store i64 %v, ptr %out, align 8
+        \\ ret void
+        \\}
+    ;
+    const a = std.testing.allocator;
+    var module = try ir.Module.parse(a, input);
+    defer module.deinit();
+    try module.verify();
+    var selected = try @import("../../../compilation.zig").select(a, "x86_64-unknown-linux-gnu", module.functions.items[0], .{ .generic_cfg_selector = true });
+    defer selected.deinit(a);
+    const code = try @import("../../../mc/encoding.zig").encodeFunction(a, selected);
+    defer a.free(code);
+    const memory = try std.posix.mmap(null, code.len, .{ .READ = true, .WRITE = true, .EXEC = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(memory);
+    @memcpy(memory[0..code.len], code);
+    const run: *const fn (*[3]u64, u64) callconv(.c) *[3]u64 = @ptrCast(memory.ptr);
+    var result = [_]u64{ 0, 1, 2 };
+    for ([_]u64{ 0, 42 }) |v| {
+        try std.testing.expectEqual(&result, run(&result, v));
+        try std.testing.expectEqualDeep([_]u64{ if (v == 0) 17 else v, 1, 2 }, result);
+    }
+}
+
 pub const ComposedBlockSelector = selector_state.ComposedBlockSelector;
 
 fn bindPhysicalParams(selector: *ComposedBlockSelector, function: ir.Function) !?Diagnostic {
     // Supported x87 byval parameters have already become private stack
     // carriers. Never reinterpret an unlowered byval pointer as a GPR input.
     if (@import("incoming_byval80.zig").hasParameters(function)) return .{ .no_emitter = "unsupported-byval80-parameter" };
-    const layout = stack_arguments.parameters(function) orelse return bindParams(selector, function);
+    const layout = stack_arguments.parameters(function) orelse {
+        for (function.params.items) |param| if (stack_arguments.byvalWords(param.ty, param.attrs, null) != null)
+            return .{ .no_emitter = "byval-stack-signature" };
+        return bindParams(selector, function);
+    };
     if (layout.stack_words == 0) return bindParams(selector, function);
     var registers: [stack_arguments.max_arguments]ir.Param = undefined;
     var count: usize = 0;
     for (function.params.items, 0..) |param, index| {
-        try sysv_abi.rejectUnsupportedCallArgAttrs(.{ .ty = param.ty, .attrs = param.attrs, .value = .{ .named = param.name } });
+        if (!stack_arguments.nativeCC(function.calling_conv) or stack_arguments.byvalWords(param.ty, param.attrs, selector.module_context) == null)
+            try sysv_abi.rejectUnsupportedCallArgAttrs(.{ .ty = param.ty, .attrs = param.attrs, .value = .{ .named = param.name } });
         switch (layout.locations[index]) {
             .register, .pair, .sse => {
                 registers[count] = param;
@@ -311,7 +379,8 @@ fn bindStackParams(selector: *ComposedBlockSelector, function: ir.Function) !?Di
         // only the declared scalar width into our own persistent spill home.
         const offset: u32 = std.math.cast(u32, @as(usize, selector.stack_frame_bytes) + 8 + word_offset * 8) orelse
             return .{ .no_spill_envelope = "composed-block-stack-param-offset" };
-        if (param.abi_incoming_address) |relative| {
+        const payload_address: ?u32 = if (stack_arguments.byvalWords(param.ty, param.attrs, selector.module_context) != null) @intCast(word_offset * 8) else null;
+        if (param.abi_incoming_address orelse payload_address) |relative| {
             if (param.ty != .ptr) return .{ .no_emitter = "incoming-address-carrier-type" };
             const address = std.math.add(u32, selector.stack_frame_bytes, relative) catch return .{ .no_spill_envelope = "incoming-address-overflow" };
             const after_return = std.math.add(u32, address, 8) catch return .{ .no_spill_envelope = "incoming-address-overflow" };
@@ -670,11 +739,14 @@ pub fn tryLowerComposedBlockWithContextAndAddressDependencies(
 pub fn tryLowerComposedBlockObserved(
     allocator: std.mem.Allocator,
     machine: *MachineFunction,
-    function: ir.Function,
+    source: ir.Function,
     module_context: ?*const x86_64_types.ReadOnlyModuleContext,
     dependency_domain: *AddressDependencyDomain,
     observer: ?*@import("rejection_observer.zig").Observer,
 ) !SelectionResult {
+    var physical = try physicalSretResult(allocator, source);
+    defer if (physical) |*view| view.blocks.deinit(allocator);
+    const function = physical orelse source;
     if (!isComposedReturnType(function.ret_ty)) return unsupported(.{ .no_emitter = "composed-block-ret-type" });
     if (function.blocks.items.len != 1) return unsupported(.{ .no_emitter = "composed-block-not-single-block" });
 

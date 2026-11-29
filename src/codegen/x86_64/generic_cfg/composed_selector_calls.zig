@@ -172,7 +172,11 @@ pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
     if (selector.terminal_tail_call) envelope.tail_kind = null;
     try sysv_abi.rejectUnsupportedCallEnvelope(envelope);
     try sysv_abi.rejectUnsupportedCallSignature(call);
-    for (call.args.items) |arg| try sysv_abi.rejectUnsupportedCallArgAttrs(arg);
+    const integer_layout = stack_arguments.callLayout(call);
+    for (call.args.items) |arg| {
+        if (integer_layout == null or !stack_arguments.nativeCC(call.calling_conv) or stack_arguments.byvalWords(arg.ty, arg.attrs, selector.module_context) == null)
+            try sysv_abi.rejectUnsupportedCallArgAttrs(arg);
+    }
     if (call.ret_ty.eql(.{ .int = 1 })) return lowerBooleanCall(selector, result, call);
     const ret_bits = if (call.ret_ty == .void) @as(u16, 0) else if (call.ret_ty == .ptr) @as(u16, 64) else intBits(call.ret_ty) orelse return .{ .no_emitter = "composed-block-call-ret" };
     if (ret_bits != 0 and ret_bits != 32 and ret_bits != 64 and ret_bits != 128) return .{ .no_emitter = "composed-block-call-ret-width" };
@@ -199,7 +203,6 @@ pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
         if (try selector_state.preserveVariadicArgumentSources(selector, call)) |diagnostic| return diagnostic;
     }
     if (try selector_state.preserveCallArgumentSources(selector, call)) |diagnostic| return diagnostic;
-    const integer_layout = stack_arguments.callLayout(call);
     const stack_count = if (integer_layout) |layout| layout.stack_words else 0;
     var stack_sources: [stack_arguments.max_stack_words]?FrameIndex = @splat(null);
     if (stack_count != 0) {
@@ -294,8 +297,12 @@ fn stageStackArguments(selector: *ComposedBlockSelector, call: ir.CallInst, layo
         const split = layout.locations[argument_index] == .split;
         const pair = arg.ty.eql(.{ .int = 128 });
         const constant_pair = pair and arg.value == .int;
-        if (!constant_pair) if (try lowerDirectCallArg(selector, arg, .rdi)) |diagnostic| return diagnostic;
-        for (0..if (pair) @as(usize, 2) else 1) |word| {
+        const byval = stack_arguments.byvalWords(arg.ty, arg.attrs, selector.module_context);
+        var source_arg = arg;
+        if (byval != null) source_arg.attrs = null;
+        if (!constant_pair) if (try lowerDirectCallArg(selector, source_arg, .rdi)) |diagnostic| return diagnostic;
+        if (byval != null) try selector_state.clobberAccumulator(selector);
+        for (0..byval orelse if (pair) @as(usize, 2) else 1) |word| {
             if (split and word == 0) continue;
             var source: ArgReg = if (pair and word == 1) .rsi else .rdi;
             if (constant_pair) {
@@ -310,7 +317,12 @@ fn stageStackArguments(selector: *ComposedBlockSelector, call: ir.CallInst, layo
             const key = try std.fmt.bufPrint(&key_buffer, "\x00outgoing.{d}", .{stack_word});
             const frame = selector_state.allocateSpillSlot(selector, key) orelse return .{ .no_spill_envelope = "composed-block-call-stack-slots" };
             sources[stack_word] = frame;
-            try selector.machine.instructions.append(selector.allocator, .{ .spill_arg64_rsp = .{ .frame_index = frame, .reg = source } });
+            if (byval != null) {
+                try selector.machine.instructions.appendSlice(selector.allocator, &.{
+                    .{ .load_arg_ptr_disp32_rax = .{ .reg = .rdi, .offset = @intCast(word * 8) } },
+                    .{ .spill_rax_rsp = frame },
+                });
+            } else try selector.machine.instructions.append(selector.allocator, .{ .spill_arg64_rsp = .{ .frame_index = frame, .reg = source } });
         }
     }
     return null;
@@ -460,7 +472,8 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
     var register_call = call;
     if (memory_layout) |layout| {
         for (call.args.items, 0..) |arg, index| {
-            try sysv_abi.rejectUnsupportedCallArgAttrs(arg);
+            if (!stack_arguments.nativeCC(call.calling_conv) or stack_arguments.byvalWords(arg.ty, arg.attrs, selector.module_context) == null)
+                try sysv_abi.rejectUnsupportedCallArgAttrs(arg);
             switch (layout.locations[index]) {
                 .stack => continue,
                 .split => return .{ .no_emitter = "composed-block-mixed-split-call" },
