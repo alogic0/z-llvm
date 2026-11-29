@@ -192,3 +192,38 @@ fn executableMapping(bytes: []const u8) ![]align(std.heap.page_size_min) u8 {
     @memcpy(mapping, bytes);
     return mapping;
 }
+
+test "split SSE call return saves both physical lanes before an intervening call" {
+    const input =
+        \\declare { double, double } @make_pair()
+        \\declare void @clobber()
+        \\define double @imaginary() {
+        \\entry:
+        \\  %z = call { double, double } @make_pair()
+        \\  call void @clobber()
+        \\  %imag = extractvalue { double, double } %z, 1
+        \\  ret double %imag
+        \\}
+    ;
+    var module = try ir.Module.parse(std.testing.allocator, input);
+    defer module.deinit();
+    try module.verify();
+    var function = machine.MachineFunction.init("imaginary", .double);
+    defer function.deinit(std.testing.allocator);
+    try std.testing.expectEqual(selector.SelectionResult.selected, try selector.tryLowerComposedCfg(std.testing.allocator, &function, module.functions.items[0]));
+    try verify.verifyFunction(function);
+    var seen: [2]bool = .{ false, false };
+    for (function.instructions.items) |instruction| switch (instruction) {
+        .spill_xmm64_rsp => |spill| switch (spill.reg) {
+            .xmm0 => seen[0] = true,
+            .xmm1 => seen[1] = true,
+            else => {},
+        },
+        .direct_call => |call| if (std.mem.eql(u8, call.symbol, "clobber")) {
+            try std.testing.expect(seen[0] and seen[1]);
+            return;
+        },
+        else => {},
+    };
+    return error.TestExpectedClobberCall;
+}

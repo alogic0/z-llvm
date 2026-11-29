@@ -582,7 +582,7 @@ pub fn isVector128AbiType(ty: ir.Type) bool {
 }
 
 pub fn callHasScalarSseType(call: ir.CallInst) bool {
-    if (mixedReturnGpIndex(call.ret_ty) != null) return true;
+    if (hasTwoLaneReturn(call.ret_ty)) return true;
     if (isScalarSseAbiType(call.ret_ty) or isVector128AbiType(call.ret_ty)) return true;
     for (call.args.items) |arg| {
         if (isScalarSseAbiType(arg.ty) or isVector128AbiType(arg.ty)) return true;
@@ -595,6 +595,13 @@ pub fn mixedReturnGpIndex(ty: ir.Type) ?usize {
         .gp_f64 => 0,
         .f64_gp => 1,
         else => null,
+    };
+}
+
+pub fn hasTwoLaneReturn(ty: ir.Type) bool {
+    return switch (sseAggregateReturnKind(ty) orelse return false) {
+        .split_f64x2, .gp_f64, .f64_gp => true,
+        .packed_f32x2 => false,
     };
 }
 

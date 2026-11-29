@@ -581,6 +581,17 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
         try selector_state.emitEflagsInstruction(selector, .x87_st0_i80_rax_rdx, .preserve);
     }
     if (result) |result_name| {
+        if (sysv_abi.sseAggregateReturnKind(call.ret_ty) == .split_f64x2) {
+            var lanes: [2]ValueLoc = undefined;
+            for (&lanes, 0..) |*lane, i| {
+                const name = try ownedInternalValueName(selector, result_name, if (i == 0) "fp0" else "fp1");
+                const slot = selector_state.allocateSpillSlot(selector, name) orelse return .{ .no_spill_envelope = "aggregate-call-double" };
+                try selector.machine.instructions.append(selector.allocator, .{ .spill_xmm64_rsp = .{ .reg = if (i == 0) .xmm0 else .xmm1, .frame_index = slot } });
+                lane.* = .{ .spill_fp = .{ .frame_index = slot, .bits = 64 } };
+            }
+            try selector.overflow_results.put(result_name, .{ .value = lanes[0], .overflow = lanes[1], .require_value_first = false });
+            return null;
+        }
         if (sysv_abi.mixedReturnGpIndex(call.ret_ty)) |gp_index| {
             const gp_name = try ownedInternalValueName(selector, result_name, "gp");
             const fp_name = try ownedInternalValueName(selector, result_name, "fp");
