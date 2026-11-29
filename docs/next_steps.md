@@ -58,6 +58,9 @@ validation and storage closure; see the
 time by 83.24% on the 127-byte driver and 70.48% on the original mixed-length
 driver. The 16-byte control passed. [Measurements and code size](evidence/loop_and_bounded_memset_20261118.md#november-24-follow-up-for-medium-fills)
 
+The [original investigation plan](plans/2026-11-20-x86_64-memset-fallback.md)
+describes the earlier comparison with LLVM O3.
+
 **Pointer-constants experiment completed November 21, 2026.** Skipping the
 lookup on functions with no stack allocations cut median direct-object time
 for `pointer_constants.ll` from 195.196 s to 15.937 s. The patched G3 helper

@@ -7,6 +7,14 @@ lookup that must fail? The Implementer owns the selector change and
 measurements. The Reviewer independently checks correctness and timings
 before deciding whether to measure cold builds.
 
+## Outcome reviewed November 21
+
+The patched G3 at `ae42492b` met the 120-second deadline on all 12 focused commands. The median direct-object time fell from 195.196 s to 15.937 s, and both G3s agreed on the objects, selection owners and native observations. Selector Tier 2 passed. [Focused measurements](../../local-state/validations/pointer-constants-compile-time-20261120/batch-01/review-packet-01/review.md)
+
+All four cold ReleaseFast builds passed. With patched G3, the single `z_llvm` build took 4,763.724 s versus 4,541.624 s with unchanged G3 (+4.89%). Zig took 29,571.737 s versus 28,237.853 s (+4.72%). Zig application object emission accounted for an additional 1,478.001 s. The application objects and installed loadable segments matched within both pairs. These runs shared the host with other project work. A release proposal still requires milestone Tier 3. [Cold measurements](../../local-state/validations/pointer-constants-compile-time-20261120/batch-01/cold-comparison-01/review.md) · [Reviewer decision and host overlap](../../local-state/validations/zig-object-emission-20261121/batch-01/plan.md#cold-comparison-and-provider-transfer)
+
+The 200.59-second opening profile of unchanged G3 on the saved Zig input found 3,800 of 11,932 post-marker samples in the quoted-identifier validation loop. A reduced test traced 4,905 byte loads in that loop to identifier validation, hashing and equality. A separate parser test measured 2,096,128 duplicate-label comparisons in a function with 2,048 distinct explicit labels. The reviewer authorized isolated prototypes for the quoted scan and the parser's label lookup. The opening profile leaves the whole-module cost attributable to each caller unresolved. [Independent profile review](../../local-state/validations/zig-object-emission-20261121/batch-01/plan.md#opening-profile-reviewed-november-21) · [Quoted-name review](../../local-state/validations/zig-object-emission-20261121/batch-01/incremental-plan.md#quoted-identifier-validation) · [Parser review](../../local-state/validations/zig-object-emission-20261121/batch-01/incremental-plan.md#parser-duplicate-label-check)
+
 ## What the profile shows
 
 On the same 32-definition module, the first-generation helper (G1), its
