@@ -736,3 +736,78 @@ test "named memcpy staging preserves a dying length in RSI before source writes"
         }
     }
 }
+
+test "volatile scalar SSE loads keep every access including an unused result" {
+    const a = std.testing.allocator;
+    for ([_]ir.Type{ .float, .double }) |ty| {
+        const text = try std.fmt.allocPrint(a,
+            \\define {0s} @read({0s} %v) {{
+            \\entry:
+            \\  %s = alloca {0s}, align 8
+            \\  store volatile {0s} %v, ptr %s, align 8
+            \\  %unused = load volatile {0s}, ptr %s, align 8
+            \\  %r = load volatile {0s}, ptr %s, align 8
+            \\  ret {0s} %r
+            \\}}
+        , .{@tagName(ty)});
+        defer a.free(text);
+        var module = try ir.Module.parse(a, text);
+        defer module.deinit();
+        try module.verify();
+        var machine_fn = machine.MachineFunction.init("read", ty);
+        defer machine_fn.deinit(a);
+        try std.testing.expect(try selector.tryLowerWithContext(a, &machine_fn, module.functions.items[0], null) == .selected);
+        try verify.verifyFunction(machine_fn);
+        var loads: usize = 0;
+        for (machine_fn.instructions.items) |inst| switch (inst) {
+            .load_stack_disp8_xmm0, .load_stack_disp32_xmm0 => {
+                try std.testing.expect(ty == .double);
+                loads += 1;
+            },
+            .load_stack_disp8_xmm0_f32, .load_stack_disp32_xmm0_f32 => {
+                try std.testing.expect(ty == .float);
+                loads += 1;
+            },
+            else => {},
+        };
+        try std.testing.expectEqual(@as(usize, 2), loads);
+    }
+}
+
+test "hidden weak pointer loads relocate against the overridable alias" {
+    const text =
+        \\@fallback = internal global ptr null, align 8
+        \\@selected = weak hidden alias ptr, ptr @fallback
+        \\define ptr @get() {
+        \\entry:
+        \\  %p = load volatile ptr, ptr @selected, align 8
+        \\  ret ptr %p
+        \\}
+    ;
+    const a = std.testing.allocator;
+    var module = try ir.Module.parse(a, text);
+    defer module.deinit();
+    try module.verify();
+    var context: machine.ReadOnlyModuleContext = .{
+        .globals = module.globals.items,
+        .named_types = module.named_types.items,
+        .target_datalayout = module.target_datalayout,
+        .aliases = module.aliases.items,
+        .require_resolved_aliases = true,
+    };
+    var machine_fn = machine.MachineFunction.init("get", .ptr);
+    defer machine_fn.deinit(a);
+    try std.testing.expect(try selector.tryLowerWithContext(a, &machine_fn, module.functions.items[0], &context) == .selected);
+    try verify.verifyFunction(machine_fn);
+    var references: usize = 0;
+    for (machine_fn.instructions.items) |inst| if (inst == .load_global_ptr_rax) {
+        try std.testing.expectEqualStrings("selected", inst.load_global_ptr_rax);
+        references += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 1), references);
+    module.aliases.items[0].visibility = .default;
+    try std.testing.expect(context.dataAddress("selected") == null);
+    module.aliases.items[0].visibility = .hidden;
+    context.require_resolved_aliases = false;
+    try std.testing.expect(context.dataAddress("selected") == null);
+}
