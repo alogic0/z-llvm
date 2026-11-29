@@ -211,7 +211,7 @@ pub fn tryLowerComposedCfgObserved(
         try machine.instructions.append(allocator, .ret);
     }
     try selector_state.validateEflagsInstructions(&composed, machine.instructions.items[start_len..], start_len);
-    if (!machine.requires_stack_guard) try compactFrame(&composed, function);
+    if (!machine.requires_stack_guard and !machine.has_dynamic_stack) try compactFrame(&composed, function);
     if (start_len == 0) @import("loop_word_register.zig").promote(function, machine.instructions.items);
     return .selected;
 }
@@ -803,7 +803,7 @@ pub fn tryLowerComposedBlockObserved(
     };
     try machine.source_map.record(allocator, term_begin, machine.instructions.items.len, @import("../debug_locations.zig").terminatorMetadata(terminator));
     try selector_state.validateEflagsInstructions(&composed, machine.instructions.items[start_len..], start_len);
-    if (!machine.requires_stack_guard) try compactFrame(&composed, function);
+    if (!machine.requires_stack_guard and !machine.has_dynamic_stack) try compactFrame(&composed, function);
     return .selected;
 }
 

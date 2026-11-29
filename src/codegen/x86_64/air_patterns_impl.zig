@@ -259,11 +259,14 @@ pub fn lowerFunctionWithOptions(
     defer arena.deinit();
     const function = try @import("debug_locations.zig").executableView(arena.allocator(), source);
 
-    // All local frame paths currently reserve one statically sized object.
-    for (function.blocks.items) |block| for (block.instructions.items) |inst| {
-        if (!inst.removed and inst.kind == .alloca and !inst.kind.alloca.isSingleObject())
-            return error.UnsupportedAllocaCount;
-    };
+    const frames = @import("generic_cfg/dynamic_stack.zig");
+    const dynamic = if (options.generic_cfg_selector) frames.required(function, true) else frames.required(function, false);
+    if (dynamic) {
+        if (!options.generic_cfg_selector or parsed_triple.supportedTarget() == null) return error.UnsupportedAllocaCount;
+        const attributes = @import("../../ir/function_attributes.zig");
+        if (attributes.contains(source.attrs orelse "", if (options.module_context) |ctx| ctx.attribute_groups else &.{}, "naked"))
+            return error.UnsupportedDynamicFrameFunction;
+    }
 
     var machine = MachineFunction.init(symbolName(function.name), function.ret_ty);
     machine.symbol_alignment = try @import("function_alignment.zig").fromAttributes(function.attrs);
@@ -284,10 +287,10 @@ pub fn lowerFunctionWithOptions(
             return error.MissingDebugSubprogram;
     };
 
-    if (!machine.requires_stack_guard and try @import("linux_runtime_asm.zig").lowerNaked(allocator, &machine, function, options.module_context))
+    if (!dynamic and !machine.requires_stack_guard and try @import("linux_runtime_asm.zig").lowerNaked(allocator, &machine, function, options.module_context))
         return try finishStructuralFallback(&machine);
 
-    if (!machine.requires_stack_guard and machine.source_map.subprogram == null and try @import("scalar_compare_wrappers.zig").lower(allocator, &machine, function))
+    if (!dynamic and !machine.requires_stack_guard and machine.source_map.subprogram == null and try @import("scalar_compare_wrappers.zig").lower(allocator, &machine, function))
         return try finishStructuralFallback(&machine);
 
     if (options.generic_cfg_selector) {
@@ -305,6 +308,7 @@ pub fn lowerFunctionWithOptions(
         }
     }
 
+    if (dynamic) return error.UnsupportedDynamicFrameFunction;
     if (machine.requires_stack_guard) return error.UnsupportedStackGuardFunction;
 
     // A byval80 pointer has a memory-only ABI. Only the checked private carrier

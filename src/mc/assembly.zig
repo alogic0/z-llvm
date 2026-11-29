@@ -29,8 +29,10 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
     if (function.symbol_alignment > 1) try writer.print("\t.balign {d}\n", .{function.symbol_alignment});
     try writer.print("\t.globl {s}\n", .{function.name});
     try writer.print("{s}:\n", .{function.name});
+    const frame_base: []const u8 = if (function.has_dynamic_stack) "%rbp" else "%rsp";
     for (function.instructions.items) |instruction| {
         switch (instruction) {
+            .vla_frame_enter, .vla_frame_leave, .vla_save_rax, .vla_restore_rax, .vla_allocate_rax => try @import("dynamic_stack.zig").assembly(writer, instruction),
             .indirect_jump => |jump| try writer.print("\tjmp *{s}\n", .{jump.reg.name64()}),
             .label => |label| try writer.print(".L{s}_{s}:\n", .{ function.name, label }),
             .mov_imm_eax => |value| try writer.print("\tmovl ${}, %eax\n", .{value}),
@@ -53,7 +55,7 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .mov_rax_to_arg => |reg| try writer.print("\tmovq %rax, {s}\n", .{reg.name64()}),
             .mov_arg_arg => |mov| try writer.print("\tmovl {s}, {s}\n", .{ mov.src.name32(), mov.dst.name32() }),
             .mov_arg64_arg => |mov| try writer.print("\tmovq {s}, {s}\n", .{ mov.src.name64(), mov.dst.name64() }),
-            .mov_rsp_arg64 => |reg| try writer.print("\tmovq %rsp, {s}\n", .{reg.name64()}),
+            .mov_rsp_arg64 => |reg| try writer.print("\tmovq {s}, {s}\n", .{ frame_base, reg.name64() }),
             .movsxd_arg32_arg64 => |mov| try writer.print("\tmovslq {s}, {s}\n", .{ mov.src.name32(), mov.dst.name64() }),
             .push_arg => |reg| try writer.print("\tpushq {s}\n", .{reg.name64()}),
             .pop_arg => |reg| try writer.print("\tpopq {s}\n", .{reg.name64()}),
@@ -98,7 +100,7 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .imul_rax_arg64 => |src| try writer.print("\timulq {s}, %rax\n", .{src.name64()}),
             .imul_rax_rsp => |frame_index| {
                 try writer.writeAll("\timulq ");
-                try printFrameAddress(writer, frame_index);
+                try printFrameAddress(writer, frame_base, frame_index);
                 try writer.writeAll(", %rax\n");
             },
             .mul_rax_arg64_full => |src| try writer.print("\tmulq {s}\n", .{src.name64()}),
@@ -110,10 +112,10 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .add_arg64_rax => |reg| try writer.print("\taddq {s}, %rax\n", .{reg.name64()}),
             .add_arg64_imm32 => |add| try writer.print("\taddq ${}, {s}\n", .{ add.imm, add.reg.name64() }),
             .add_arg_high32_eax => |reg| try writer.print("\tmovq {s}, %rcx\n\tshrq $32, %rcx\n\taddl %ecx, %eax\n", .{reg.name64()}),
-            .add_stack_disp8_eax => |offset| try writer.print("\taddl {}(%rsp), %eax\n", .{offset}),
-            .add_stack_disp8_rax => |offset| try writer.print("\taddq {}(%rsp), %rax\n", .{offset}),
-            .add_stack_disp32_eax => |offset| try writer.print("\taddl {}(%rsp), %eax\n", .{offset}),
-            .add_stack_disp32_rax => |offset| try writer.print("\taddq {}(%rsp), %rax\n", .{offset}),
+            .add_stack_disp8_eax => |offset| try writer.print("\taddl {}({s}), %eax\n", .{ offset, frame_base }),
+            .add_stack_disp8_rax => |offset| try writer.print("\taddq {}({s}), %rax\n", .{ offset, frame_base }),
+            .add_stack_disp32_eax => |offset| try writer.print("\taddl {}({s}), %eax\n", .{ offset, frame_base }),
+            .add_stack_disp32_rax => |offset| try writer.print("\taddq {}({s}), %rax\n", .{ offset, frame_base }),
             .add_eax_imm32 => |value| try writer.print("\taddl ${}, %eax\n", .{value}),
             .shl_eax_imm5 => |amount| try writer.print("\tshll ${}, %eax\n", .{amount}),
             .shr_eax_imm5 => |amount| try writer.print("\tshrl ${}, %eax\n", .{amount}),
@@ -1529,8 +1531,8 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .sub_rsp_8 => try writer.writeAll("\tsubq $8, %rsp\n"),
             .add_rsp_8 => try writer.writeAll("\taddq $8, %rsp\n"),
             .push_imm32 => |value| try writer.print("\tpushq ${}\n", .{value}),
-            .push_stack_disp8 => |offset| try writer.print("\tpushq {}(%rsp)\n", .{offset}),
-            .push_stack_disp32 => |offset| try writer.print("\tpushq {}(%rsp)\n", .{offset}),
+            .push_stack_disp8 => |offset| try writer.print("\tpushq {}({s})\n", .{ offset, frame_base }),
+            .push_stack_disp32 => |offset| try writer.print("\tpushq {}({s})\n", .{ offset, frame_base }),
             .sub_rsp_24 => try writer.writeAll("\tsubq $24, %rsp\n"),
             .add_rsp_24 => try writer.writeAll("\taddq $24, %rsp\n"),
             .sub_rsp_40 => try writer.writeAll("\tsubq $40, %rsp\n"),
@@ -1543,62 +1545,62 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .add_rsp_imm32 => |value| try writer.print("\taddq ${}, %rsp\n", .{value}),
             .spill_arg_rsp => |spill| {
                 try writer.print("\tmovl {s}, ", .{spill.reg.name32()});
-                try printFrameAddress(writer, spill.frame_index);
+                try printFrameAddress(writer, frame_base, spill.frame_index);
                 try writer.writeByte('\n');
             },
             .spill_arg64_rsp => |spill| {
                 try writer.print("\tmovq {s}, ", .{spill.reg.name64()});
-                try printFrameAddress(writer, spill.frame_index);
+                try printFrameAddress(writer, frame_base, spill.frame_index);
                 try writer.writeByte('\n');
             },
             .reload_arg_rsp => |reload| {
                 try writer.writeAll("\tmovl ");
-                try printFrameAddress(writer, reload.frame_index);
+                try printFrameAddress(writer, frame_base, reload.frame_index);
                 try writer.print(", {s}\n", .{reload.reg.name32()});
             },
             .reload_arg64_rsp => |reload| {
                 try writer.writeAll("\tmovq ");
-                try printFrameAddress(writer, reload.frame_index);
+                try printFrameAddress(writer, frame_base, reload.frame_index);
                 try writer.print(", {s}\n", .{reload.reg.name64()});
             },
             .spill_xmm32_rsp => |spill| {
                 try writer.print("\tmovss {s}, ", .{spill.reg.name()});
-                try printFrameAddress(writer, spill.frame_index);
+                try printFrameAddress(writer, frame_base, spill.frame_index);
                 try writer.writeByte('\n');
             },
             .reload_xmm32_rsp => |reload| {
                 try writer.writeAll("\tmovss ");
-                try printFrameAddress(writer, reload.frame_index);
+                try printFrameAddress(writer, frame_base, reload.frame_index);
                 try writer.print(", {s}\n", .{reload.reg.name()});
             },
             .spill_xmm64_rsp => |spill| {
                 try writer.print("\tmovsd {s}, ", .{spill.reg.name()});
-                try printFrameAddress(writer, spill.frame_index);
+                try printFrameAddress(writer, frame_base, spill.frame_index);
                 try writer.writeByte('\n');
             },
             .reload_xmm64_rsp => |reload| {
                 try writer.writeAll("\tmovsd ");
-                try printFrameAddress(writer, reload.frame_index);
+                try printFrameAddress(writer, frame_base, reload.frame_index);
                 try writer.print(", {s}\n", .{reload.reg.name()});
             },
             .spill_xmm128_rsp => |spill| {
                 try writer.print("\tmovupd {s}, ", .{spill.reg.name()});
-                try printFrameAddress(writer, spill.frame_index);
+                try printFrameAddress(writer, frame_base, spill.frame_index);
                 try writer.writeByte('\n');
             },
             .reload_xmm128_rsp => |reload| {
                 try writer.writeAll("\tmovupd ");
-                try printFrameAddress(writer, reload.frame_index);
+                try printFrameAddress(writer, frame_base, reload.frame_index);
                 try writer.print(", {s}\n", .{reload.reg.name()});
             },
             .spill_xmm128ps_rsp => |spill| {
                 try writer.print("\tmovups {s}, ", .{spill.reg.name()});
-                try printFrameAddress(writer, spill.frame_index);
+                try printFrameAddress(writer, frame_base, spill.frame_index);
                 try writer.writeByte('\n');
             },
             .reload_xmm128ps_rsp => |reload| {
                 try writer.writeAll("\tmovups ");
-                try printFrameAddress(writer, reload.frame_index);
+                try printFrameAddress(writer, frame_base, reload.frame_index);
                 try writer.print(", {s}\n", .{reload.reg.name()});
             },
             .spill_rdi_rsi_rsp24 => try writer.writeAll("\tmovq %rdi, 8(%rsp)\n\tmovq %rsi, 16(%rsp)\n"),
@@ -1606,46 +1608,46 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .reload_rsi_rsp24 => try writer.writeAll("\tmovq 16(%rsp), %rsi\n"),
             .spill_eax_rsp => |frame_index| {
                 try writer.writeAll("\tmovl %eax, ");
-                try printFrameAddress(writer, frame_index);
+                try printFrameAddress(writer, frame_base, frame_index);
                 try writer.writeByte('\n');
             },
             .reload_rsp_eax => |frame_index| {
                 try writer.writeAll("\tmovl ");
-                try printFrameAddress(writer, frame_index);
+                try printFrameAddress(writer, frame_base, frame_index);
                 try writer.writeAll(", %eax\n");
             },
             .spill_rax_rsp => |frame_index| {
                 try writer.writeAll("\tmovq %rax, ");
-                try printFrameAddress(writer, frame_index);
+                try printFrameAddress(writer, frame_base, frame_index);
                 try writer.writeByte('\n');
             },
             .reload_rsp_rax => |frame_index| {
                 try writer.writeAll("\tmovq ");
-                try printFrameAddress(writer, frame_index);
+                try printFrameAddress(writer, frame_base, frame_index);
                 try writer.writeAll(", %rax\n");
             },
-            .load_stack_disp8_eax => |offset| try writer.print("\tmovl {}(%rsp), %eax\n", .{offset}),
-            .load_stack_disp32_eax => |offset| try writer.print("\tmovl {}(%rsp), %eax\n", .{offset}),
-            .load_stack_rcx4_disp8_eax => |offset| try writer.print("\tmovl {}(%rsp,%rcx,4), %eax\n", .{offset}),
-            .load_stack_rcx4_disp32_eax => |offset| try writer.print("\tmovl {}(%rsp,%rcx,4), %eax\n", .{offset}),
-            .load_stack_disp8_rax => |offset| try writer.print("\tmovq {}(%rsp), %rax\n", .{offset}),
-            .load_stack_disp32_rax => |offset| try writer.print("\tmovq {}(%rsp), %rax\n", .{offset}),
-            .load_stack_disp8_u8_eax => |offset| try writer.print("\tmovzbl {}(%rsp), %eax\n", .{offset}),
-            .load_stack_disp32_u8_eax => |offset| try writer.print("\tmovzbl {}(%rsp), %eax\n", .{offset}),
-            .load_stack_disp8_u16_eax => |offset| try writer.print("\tmovzwl {}(%rsp), %eax\n", .{offset}),
-            .load_stack_disp32_u16_eax => |offset| try writer.print("\tmovzwl {}(%rsp), %eax\n", .{offset}),
-            .load_stack_disp8_xmm0 => |offset| try writer.print("\tmovsd {}(%rsp), %xmm0\n", .{offset}),
-            .load_stack_disp32_xmm0 => |offset| try writer.print("\tmovsd {}(%rsp), %xmm0\n", .{offset}),
-            .load_stack_disp8_xmm0_f32 => |offset| try writer.print("\tmovss {}(%rsp), %xmm0\n", .{offset}),
-            .load_stack_disp32_xmm0_f32 => |offset| try writer.print("\tmovss {}(%rsp), %xmm0\n", .{offset}),
-            .load_stack_disp8_xmm => |load| try writer.print("\tmovsd {}(%rsp), {s}\n", .{ load.disp, load.reg.name() }),
-            .load_stack_disp32_xmm => |load| try writer.print("\tmovsd {}(%rsp), {s}\n", .{ load.disp, load.reg.name() }),
-            .load_stack_disp8_xmm_f32 => |load| try writer.print("\tmovss {}(%rsp), {s}\n", .{ load.disp, load.reg.name() }),
-            .load_stack_disp32_xmm_f32 => |load| try writer.print("\tmovss {}(%rsp), {s}\n", .{ load.disp, load.reg.name() }),
-            .load_stack_disp8_arg32 => |load| try writer.print("\tmovl {}(%rsp), {s}\n", .{ load.disp, load.reg.name32() }),
-            .load_stack_disp8_arg64 => |load| try writer.print("\tmovq {}(%rsp), {s}\n", .{ load.disp, load.reg.name64() }),
-            .load_stack_disp32_arg32 => |load| try writer.print("\tmovl {}(%rsp), {s}\n", .{ load.disp, load.reg.name32() }),
-            .load_stack_disp32_arg64 => |load| try writer.print("\tmovq {}(%rsp), {s}\n", .{ load.disp, load.reg.name64() }),
+            .load_stack_disp8_eax => |offset| try writer.print("\tmovl {}({s}), %eax\n", .{ offset, frame_base }),
+            .load_stack_disp32_eax => |offset| try writer.print("\tmovl {}({s}), %eax\n", .{ offset, frame_base }),
+            .load_stack_rcx4_disp8_eax => |offset| try writer.print("\tmovl {}({s},%rcx,4), %eax\n", .{ offset, frame_base }),
+            .load_stack_rcx4_disp32_eax => |offset| try writer.print("\tmovl {}({s},%rcx,4), %eax\n", .{ offset, frame_base }),
+            .load_stack_disp8_rax => |offset| try writer.print("\tmovq {}({s}), %rax\n", .{ offset, frame_base }),
+            .load_stack_disp32_rax => |offset| try writer.print("\tmovq {}({s}), %rax\n", .{ offset, frame_base }),
+            .load_stack_disp8_u8_eax => |offset| try writer.print("\tmovzbl {}({s}), %eax\n", .{ offset, frame_base }),
+            .load_stack_disp32_u8_eax => |offset| try writer.print("\tmovzbl {}({s}), %eax\n", .{ offset, frame_base }),
+            .load_stack_disp8_u16_eax => |offset| try writer.print("\tmovzwl {}({s}), %eax\n", .{ offset, frame_base }),
+            .load_stack_disp32_u16_eax => |offset| try writer.print("\tmovzwl {}({s}), %eax\n", .{ offset, frame_base }),
+            .load_stack_disp8_xmm0 => |offset| try writer.print("\tmovsd {}({s}), %xmm0\n", .{ offset, frame_base }),
+            .load_stack_disp32_xmm0 => |offset| try writer.print("\tmovsd {}({s}), %xmm0\n", .{ offset, frame_base }),
+            .load_stack_disp8_xmm0_f32 => |offset| try writer.print("\tmovss {}({s}), %xmm0\n", .{ offset, frame_base }),
+            .load_stack_disp32_xmm0_f32 => |offset| try writer.print("\tmovss {}({s}), %xmm0\n", .{ offset, frame_base }),
+            .load_stack_disp8_xmm => |load| try writer.print("\tmovsd {}({s}), {s}\n", .{ load.disp, frame_base, load.reg.name() }),
+            .load_stack_disp32_xmm => |load| try writer.print("\tmovsd {}({s}), {s}\n", .{ load.disp, frame_base, load.reg.name() }),
+            .load_stack_disp8_xmm_f32 => |load| try writer.print("\tmovss {}({s}), {s}\n", .{ load.disp, frame_base, load.reg.name() }),
+            .load_stack_disp32_xmm_f32 => |load| try writer.print("\tmovss {}({s}), {s}\n", .{ load.disp, frame_base, load.reg.name() }),
+            .load_stack_disp8_arg32 => |load| try writer.print("\tmovl {}({s}), {s}\n", .{ load.disp, frame_base, load.reg.name32() }),
+            .load_stack_disp8_arg64 => |load| try writer.print("\tmovq {}({s}), {s}\n", .{ load.disp, frame_base, load.reg.name64() }),
+            .load_stack_disp32_arg32 => |load| try writer.print("\tmovl {}({s}), {s}\n", .{ load.disp, frame_base, load.reg.name32() }),
+            .load_stack_disp32_arg64 => |load| try writer.print("\tmovq {}({s}), {s}\n", .{ load.disp, frame_base, load.reg.name64() }),
             .load_rax_ptr_disp8_rax => |offset| try writer.print("\tmovq {}(%rax), %rax\n", .{offset}),
             .load_rax_ptr_disp32_rax => |offset| try writer.print("\tmovq {}(%rax), %rax\n", .{offset}),
             .load_rax_ptr_disp8_u8_eax => |offset| try writer.print("\tmovzbl {}(%rax), %eax\n", .{offset}),
@@ -1671,12 +1673,12 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .store_rax_arg_ptr_disp32 => |store| try writer.print("\tmovq %rax, {}({s})\n", .{ store.offset, store.reg.name64() }),
             .store_eax_arg_ptr_disp8 => |store| try writer.print("\tmovl %eax, {}({s})\n", .{ store.offset, store.reg.name64() }),
             .store_eax_arg_ptr_disp32 => |store| try writer.print("\tmovl %eax, {}({s})\n", .{ store.offset, store.reg.name64() }),
-            .store_eax_stack_disp8 => |offset| try writer.print("\tmovl %eax, {}(%rsp)\n", .{offset}),
-            .store_eax_stack_disp32 => |offset| try writer.print("\tmovl %eax, {}(%rsp)\n", .{offset}),
-            .store_al_stack_disp8 => |offset| try writer.print("\tmovb %al, {}(%rsp)\n", .{offset}),
-            .store_al_stack_disp32 => |offset| try writer.print("\tmovb %al, {}(%rsp)\n", .{offset}),
-            .store_eax_stack_rcx4_disp8 => |offset| try writer.print("\tmovl %eax, {}(%rsp,%rcx,4)\n", .{offset}),
-            .store_eax_stack_rcx4_disp32 => |offset| try writer.print("\tmovl %eax, {}(%rsp,%rcx,4)\n", .{offset}),
+            .store_eax_stack_disp8 => |offset| try writer.print("\tmovl %eax, {}({s})\n", .{ offset, frame_base }),
+            .store_eax_stack_disp32 => |offset| try writer.print("\tmovl %eax, {}({s})\n", .{ offset, frame_base }),
+            .store_al_stack_disp8 => |offset| try writer.print("\tmovb %al, {}({s})\n", .{ offset, frame_base }),
+            .store_al_stack_disp32 => |offset| try writer.print("\tmovb %al, {}({s})\n", .{ offset, frame_base }),
+            .store_eax_stack_rcx4_disp8 => |offset| try writer.print("\tmovl %eax, {}({s},%rcx,4)\n", .{ offset, frame_base }),
+            .store_eax_stack_rcx4_disp32 => |offset| try writer.print("\tmovl %eax, {}({s},%rcx,4)\n", .{ offset, frame_base }),
             .store_al_arg_ptr_disp8 => |store| try writer.print("\tmovb %al, {}({s})\n", .{ store.offset, store.reg.name64() }),
             .store_al_arg_ptr_disp32 => |store| try writer.print("\tmovb %al, {}({s})\n", .{ store.offset, store.reg.name64() }),
             .store_ax_arg_ptr_disp8 => |store| try writer.print("\tmovw %ax, {}({s})\n", .{ store.offset, store.reg.name64() }),
@@ -1709,12 +1711,12 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .add_tls_i32_eax => |symbol| try writer.print("\taddl %fs:{s}@TPOFF, %eax\n", .{symbol}),
             .store_eax_tls_i32 => |symbol| try writer.print("\tmovl %eax, %fs:{s}@TPOFF\n", .{symbol}),
             .atomic_xadd_global_eax => |symbol| try writer.print("\tlock xaddl %eax, {s}(%rip)\n", .{symbol}),
-            .mov_rsp_rdi => try writer.writeAll("\tmovq %rsp, %rdi\n"),
+            .mov_rsp_rdi => try writer.print("\tmovq {s}, %rdi\n", .{frame_base}),
             .and_rsp_neg16 => try writer.writeAll("\tandq $-16, %rsp\n"),
             .direct_call => |call| try writer.print("\tcallq {s}\n", .{call.symbol}),
             .direct_jump => |symbol| try writer.print("\tjmp {s}\n", .{symbol}),
             .indirect_call_rax => try writer.writeAll("\tcallq *%rax\n"),
-            .indirect_call_stack => |call| try writer.print("\tcallq *{}(%rsp)\n", .{call.offset}),
+            .indirect_call_stack => |call| try writer.print("\tcallq *{}({s})\n", .{ call.offset, frame_base }),
             .tail_jump_rax => try writer.writeAll("\tjmp *%rax\n"),
             .noreturn_direct_call => |symbol| try writer.print("\tcallq {s}\n", .{symbol}),
             .cmp_arg8_imm8 => |cmp| try writer.print("\tcmpb ${}, {s}\n", .{ cmp.imm, cmp.reg.name8() }),
@@ -1913,11 +1915,11 @@ fn printByteDirective(writer: anytype, bytes: []const u8) !void {
     try writer.writeByte('\n');
 }
 
-fn printFrameAddress(writer: anytype, frame_index: x86_64.FrameIndex) !void {
+fn printFrameAddress(writer: anytype, frame_base: []const u8, frame_index: x86_64.FrameIndex) !void {
     const disp = frame_index.byteOffset() catch unreachable;
     if (disp == 0) {
-        try writer.writeAll("(%rsp)");
+        try writer.print("({s})", .{frame_base});
     } else {
-        try writer.print("{}(%rsp)", .{disp});
+        try writer.print("{}({s})", .{ disp, frame_base });
     }
 }

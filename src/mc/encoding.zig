@@ -176,7 +176,9 @@ pub fn encodeFunction(allocator: std.mem.Allocator, function: x86_64.MachineFunc
 
     offset = 0;
     for (function.instructions.items) |instruction| {
+        const instruction_start = bytes.items.len;
         switch (instruction) {
+            .vla_frame_enter, .vla_frame_leave, .vla_save_rax, .vla_restore_rax, .vla_allocate_rax => try @import("dynamic_stack.zig").encode(&bytes, allocator, instruction),
             .label => {},
             .mov_imm_eax => |value| {
                 try bytes.append(allocator, 0xb8);
@@ -2001,6 +2003,7 @@ pub fn encodeFunction(allocator: std.mem.Allocator, function: x86_64.MachineFunc
             },
             .ret => try bytes.append(allocator, 0xc3),
         }
+        if (function.has_dynamic_stack) try @import("dynamic_stack.zig").useFrameBase(instruction, bytes.items[instruction_start..]);
         offset += instructionSize(instruction);
     }
 
@@ -2451,6 +2454,7 @@ pub fn instructionSize(instruction: x86_64.Instruction) u32 {
         .base64_raw_args_to_decode4_regs => @intCast(base64RawArgsToDecode4RegsBytes().len),
         .base64_decode4_from_table_rax => @intCast(base64Decode4FromTableRaxBytes().len),
         .syscall => 2,
+        .vla_frame_enter, .vla_frame_leave, .vla_save_rax, .vla_restore_rax, .vla_allocate_rax => @import("dynamic_stack.zig").size(instruction),
         .stack_guard_save => @import("../codegen/x86_64/stack_guard.zig").save_size,
         .stack_guard_check => @import("../codegen/x86_64/stack_guard.zig").check_size,
         .pause, .ud2 => 2,

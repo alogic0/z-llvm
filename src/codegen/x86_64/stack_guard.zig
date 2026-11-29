@@ -81,7 +81,7 @@ pub fn verifyExits(function: machine.MachineFunction) !void {
                 .add_rsp_imm32 => |size| size,
                 else => return error.UnguardedStackReturn,
             };
-            if (restore != slot + 8) return error.InvalidStackGuardSlot;
+            if (restore != slot + @as(u32, if (function.has_dynamic_stack) 24 else 8)) return error.InvalidStackGuardSlot;
         },
         else => {},
     };

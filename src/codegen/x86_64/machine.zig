@@ -58,6 +58,12 @@ pub const Instruction = union(enum) {
         src: ArgReg,
     },
     mov_rsp_arg64: ArgReg,
+    /// Fixed frame size in bytes. The saved RBP lies eight bytes below its top.
+    vla_frame_enter: u32,
+    vla_frame_leave: u32,
+    vla_save_rax,
+    vla_restore_rax,
+    vla_allocate_rax: struct { element_size: u32, alignment: u32, count32: bool },
     movsxd_arg32_arg64: struct {
         dst: ArgReg,
         src: ArgReg,
@@ -865,6 +871,7 @@ pub const MachineFunction = struct {
     owned_labels: std.ArrayList([]const u8),
     source_map: @import("debug_locations.zig").SourceMap = .{},
     requires_stack_guard: bool = false,
+    has_dynamic_stack: bool = false,
     codegen_path: CodegenPath,
     selection_owner: SelectionOwner,
     entry_xmm_defined_bits: [8]u16,
