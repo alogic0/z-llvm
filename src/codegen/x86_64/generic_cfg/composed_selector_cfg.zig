@@ -239,7 +239,9 @@ pub fn lowerReturn(selector: *ComposedBlockSelector, ret: anytype) !?Diagnostic 
     }
     const bits = intBits(ret.ty) orelse return .{ .no_emitter = "composed-block-ret-type" };
     if (!((bits > 0 and bits <= 64 and bits != 52) or bits == 128)) return .{ .no_emitter = "composed-block-ret-width" };
-    const value = ret.value orelse return .{ .unsupported_value = "composed-block-missing-ret-value" };
+    const operand = ret.value orelse return .{ .unsupported_value = "composed-block-missing-ret-value" };
+    // Any integer bit pattern is a valid choice for an LLVM undef result.
+    const value: ir.Value = if (operand == .undef) .{ .int = 0 } else operand;
     switch (value) {
         .int => |int| if (bits <= 32)
             try selector.machine.instructions.append(selector.allocator, .{ .mov_imm_eax = try composed_helpers.i32BitPattern(int) })
