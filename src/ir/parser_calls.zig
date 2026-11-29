@@ -317,6 +317,7 @@ fn ubsanHandlerArgumentCount(name: []const u8) ?usize {
         .{ "mul_overflow", 3 },
         .{ "negate_overflow", 2 },
         .{ "pointer_overflow", 3 },
+        .{ "float_cast_overflow", 2 },
         .{ "out_of_bounds", 2 },
         .{ "type_mismatch_v1", 2 },
         .{ "divrem_overflow", 3 },

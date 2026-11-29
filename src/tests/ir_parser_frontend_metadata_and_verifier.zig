@@ -323,10 +323,12 @@ test "supported UBSan handlers retain their external ABI" {
     const input =
         \\declare void @__ubsan_handle_add_overflow(ptr, i64, i64)
         \\declare void @__ubsan_handle_out_of_bounds(ptr, i64)
+        \\declare void @__ubsan_handle_float_cast_overflow(ptr, i64)
         \\define void @report(ptr %data, i64 %lhs, i64 %rhs) {
         \\entry:
         \\  call void @__ubsan_handle_add_overflow(ptr %data, i64 %lhs, i64 %rhs)
         \\  call void @__ubsan_handle_out_of_bounds(ptr %data, i64 %lhs)
+        \\  call void @__ubsan_handle_float_cast_overflow(ptr %data, i64 %lhs)
         \\  ret void
         \\}
         \\
@@ -343,6 +345,7 @@ test "supported UBSan handlers retain their external ABI" {
         "call void @__ubsan_handle_out_of_bounds(i64 0, i64 1)",
         "call fastcc void @__ubsan_handle_out_of_bounds(ptr null, i64 1)",
         "call void @__ubsan_handle_out_of_bounds(ptr byval(i64) null, i64 1)",
+        "call void @__ubsan_handle_float_cast_overflow(ptr null, double 1.0)",
     }) |bad_call| {
         const ir_text = "define void @bad() {\nentry:\n  " ++ bad_call ++ "\n  ret void\n}\n";
         try std.testing.expectError(error.UnsupportedInstrumentationCall, ir.Module.parse(std.testing.allocator, ir_text));
