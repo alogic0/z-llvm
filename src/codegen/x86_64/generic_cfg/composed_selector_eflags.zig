@@ -124,6 +124,7 @@ pub fn instructionEffect(instruction: Instruction) Effect {
         else => {},
     }
     return switch (instruction) {
+        .cvt_mxcsr_xmm0_rax => .preserve,
         .cvtt_fp_xmm0_rax => |op| if (op.unsigned) .clobber else .preserve,
         .stack_guard_save => .preserve,
         .stack_guard_check, .lock_or_zero_rsp => .clobber,
