@@ -229,20 +229,16 @@ const Solver = struct {
 
     fn visitInstruction(solver: Solver, instruction: ir.Instruction) !Lattice {
         if (simplifyCall(solver.module, instruction)) |replacement| return Lattice.fromValue(replacement);
-
-        const folded = try solver.foldInstruction(instruction);
-        return folded orelse instructionFallback(instruction);
-    }
-
-    fn foldInstruction(solver: Solver, instruction: ir.Instruction) !?Lattice {
         var mapped = try instruction.clone(solver.allocator);
         defer mapped.deinit(solver.allocator);
         var unresolved = false;
         var overdefined = false;
         solver.mapInstructionOperands(&mapped, &unresolved, &overdefined);
         if (overdefined) return .overdefined;
-        if (unresolved) return null;
-        return if (inst_simplify.simplify(mapped)) |replacement| Lattice.fromValue(replacement) else null;
+        if (unresolved) return instructionFallback(instruction);
+        // The solver has seen every operand. A result outside its folding
+        // repertoire must still contribute a possible value to a live PHI.
+        return if (inst_simplify.simplify(mapped)) |replacement| Lattice.fromValue(replacement) else .overdefined;
     }
 
     fn mapInstructionOperands(solver: Solver, instruction: *ir.Instruction, unresolved: *bool, overdefined: *bool) void {
@@ -367,7 +363,7 @@ const Solver = struct {
             .undef => .undef,
             .poison, .null_value => .overdefined,
             .zero_initializer, .vector, .constant_expr => .overdefined,
-            .named => |name| solver.values.get(name) orelse .unknown,
+            .named => |name| if (std.mem.startsWith(u8, name, "@")) .overdefined else solver.values.get(name) orelse .unknown,
         };
     }
 
