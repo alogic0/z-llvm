@@ -20,7 +20,11 @@ int main(void) {
     if (!slot || !*slot || !module_callback || module_callback_alias != module_callback) return 1;
     for (unsigned i = 0; i < sizeof inputs / sizeof inputs[0]; ++i) {
         uint64_t x = inputs[i];
+#ifdef MODULE_ENTRY_STRONG
+        uint64_t expected = ~x;
+#else
         uint64_t expected = ((module_external_word(x) + 17) + x) ^ UINT64_C(918273645);
+#endif
         if (module_entry(x) != expected || module_callback(x) != (x ^ UINT64_C(123456789)) ||
             (*slot)(x) != x + UINT64_C(987654321)) {
             fprintf(stderr, "module dependency mismatch input=%" PRIu64 "\n", x);

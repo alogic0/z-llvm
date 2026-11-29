@@ -125,7 +125,7 @@ pub fn run(runner: *Runner, directory: []const u8, zllvm: []const u8, env: *cons
         try runner.requireWithOptions(try p.argv(c, &.{ zllvm, "--emit=obj" }, arguments), object_stem, env, .{ .timeout_ms = compile_timeout_ms, .stdout_file = obj });
         if (std.mem.eql(u8, population, "module_dependencies")) {
             if (std.mem.indexOf(u8, try c.read(try c.fmt("{s}.stderr", .{object_stem})), "coverage=complete") == null) return error.IncompleteModuleDependencyCoverage;
-            try moduleObject(c, obj);
+            try moduleObject(c, obj, .global);
             if (std.mem.eql(u8, route, "direct")) {
                 const env_stem = try c.join(&.{ directory, try c.fmt("{s}-environment-object", .{prefix}) });
                 var env_args = std.array_list.Managed([]const u8).init(c.a);
@@ -232,7 +232,9 @@ fn link(runner: *Runner, driver: []const u8, object: []const u8, exe: []const u8
     try runner.require(try p.argv(c, try p.argv(c, &.{ "cc", "-O2", "-no-pie", "-Wl,-z,noexecstack", driver, library }, flags.items), &.{ "-o", exe }), try c.fmt("{s}-link", .{try c.evidencePath(exe)}), env);
 }
 
-fn moduleObject(c: *u.Context, path: []const u8) !void {
+const EntryBinding = enum(i64) { global = 1, weak = 2 };
+
+fn moduleObject(c: *u.Context, path: []const u8, entry_binding: EntryBinding) !void {
     const contract = try elf.parse(c.a, try c.read(path));
     var symbols = std.StringHashMap([]u.Value).init(c.a);
     var imports = std.StringHashMap(void).init(c.a);
@@ -248,8 +250,11 @@ fn moduleObject(c: *u.Context, path: []const u8) !void {
     const local = [_][]const u8{ "module_entry_alias", "module_entry_impl", "module_middle", "module_leaf", "module_fib_impl", "debug.module_callback_impl", "module_callback_first", "module_callback_second", "module_slot_impl", "module_private_slot" };
     for ([_][]const []const u8{ &exported, &local }, [_]i64{ 1, 0 }) |names, binding| for (names) |name| {
         const row = symbols.get(name) orelse return error.ModuleDependencyMissingSymbol;
-        if (row[1].integer >> 4 != binding or row[3] != .string or row[3].string.len == 0) return error.ModuleDependencyBindingDiffers;
+        const expected = if (std.mem.eql(u8, name, "module_entry")) @backingInt(entry_binding) else binding;
+        if (row[1].integer >> 4 != expected or row[3] != .string or row[3].string.len == 0) return error.ModuleDependencyBindingDiffers;
     };
+    const entry = symbols.get("module_entry").?;
+    if (entry[1].integer & 15 != 2 or entry[2].integer != 0) return error.ModuleDependencyEntryAttributesDiffer;
     for ([_][2][]const u8{ .{ "module_entry", "module_entry_impl" }, .{ "module_callback_alias", "module_callback" }, .{ "module_callback_first", "debug.module_callback_impl" } }) |pair| {
         const lhs = symbols.get(pair[0]).?;
         const rhs = symbols.get(pair[1]).?;
@@ -260,9 +265,32 @@ fn moduleObject(c: *u.Context, path: []const u8) !void {
     try c.writeJson(try c.fmt("{s}.contract.json", .{try c.evidencePath(stem)}), contract);
 }
 
+fn weakModuleEntry(runner: *Runner, directory: []const u8, zllvm: []const u8, env: *const std.process.Environ.Map, fixture: []const u8, report: *u.Value) !void {
+    const c = runner.context;
+    const stem = try c.join(&.{ directory, "module-dependencies-weak-alias" });
+    const path = try c.fmt("{s}.ll", .{stem});
+    const object = try c.temporaryPath(&.{try c.fmt("{s}.o", .{stem})});
+    try c.write(path, try std.mem.replaceOwned(u8, c.a, fixture, "@module_entry = alias", "@module_entry = weak alias"));
+    try runner.requireWithOptions(&.{ zllvm, "--codegen-reachable", "--generic-cfg-selector", "--report-all-codegen-failures", "--target=x86_64-unknown-linux-gnu", "--emit=obj", path }, stem, env, .{ .stdout_file = object });
+    try moduleObject(c, object, .weak);
+
+    const driver = try c.join(&.{"test/real_programs/module_dependencies_driver.c"});
+    const strong = try c.join(&.{"test/real_programs/module_dependencies_strong.c"});
+    for ([_][]const u8{ "default", "override" }) |route| {
+        const case_stem = try c.fmt("{s}-{s}", .{ stem, route });
+        const exe = try c.temporaryPath(&.{case_stem});
+        const extra: []const []const u8 = if (std.mem.eql(u8, route, "override")) &.{ "-DMODULE_ENTRY_STRONG", strong } else &.{};
+        const args = try p.argv(c, &.{ "cc", "-O2", "-no-pie", "-Wl,-z,noexecstack", driver, object, "-o", exe }, extra);
+        try runner.require(args, try c.fmt("{s}-link", .{case_stem}), env);
+        try runner.observe(exe, &.{}, 0, "module-dependencies observations=55 aliases=helpers=recursion=callbacks=imports=guards=preserved\n", try c.fmt("{s}-run", .{case_stem}), env);
+        try u.increment(c.a, report, "module_dependencies_weak_alias_link_controls", 1);
+    }
+}
+
 fn moduleControls(runner: *Runner, directory: []const u8, zllvm: []const u8, env: *const std.process.Environ.Map, report: *u.Value) !void {
     const c = runner.context;
     const fixture = try c.read(try c.join(&.{"test/real_programs/module_dependencies.ll"}));
+    try weakModuleEntry(runner, directory, zllvm, env, fixture, report);
     const Case = struct { name: []const u8, source: []const u8, diagnostic: []const u8 };
     const cases = [_]Case{
         .{ .name = "reachable-unsupported", .source = try std.mem.replaceOwned(u8, c.a, fixture, "@module_dead_alias = internal alias", "@module_dead_alias = alias"), .diagnostic = "function=module_dead" },
@@ -270,7 +298,7 @@ fn moduleControls(runner: *Runner, directory: []const u8, zllvm: []const u8, env
         .{ .name = "alias-cycle", .source = "@a = alias i64 (), ptr @b\n@b = internal alias i64 (), ptr @a\n", .diagnostic = "UnresolvedAliasTarget" },
         .{ .name = "alias-external", .source = "@a = alias i64 (), ptr @external\ndeclare i64 @external()\n", .diagnostic = "UnresolvedAliasTarget" },
         .{ .name = "unsupported-global", .source = "@value = global <2 x ptr> zeroinitializer\n", .diagnostic = "UnsupportedGlobalData" },
-        .{ .name = "weak-alias", .source = try std.mem.replaceOwned(u8, c.a, fixture, "@module_entry = alias", "@module_entry = weak alias"), .diagnostic = "UnsupportedAliasLinkage" },
+        .{ .name = "common-alias", .source = try std.mem.replaceOwned(u8, c.a, fixture, "@module_entry = alias", "@module_entry = common alias"), .diagnostic = "UnsupportedAliasLinkage" },
         .{ .name = "weak-function", .source = try std.mem.replaceOwned(u8, c.a, fixture, "define hidden ptr @module_get_slot", "define weak hidden ptr @module_get_slot"), .diagnostic = "UnsupportedFunctionLinkage" },
         .{ .name = "module-assembly", .source = "module asm \".quad missing\"\n", .diagnostic = "UnsupportedModuleAssembly" },
     };
