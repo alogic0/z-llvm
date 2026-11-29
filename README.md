@@ -13,6 +13,10 @@ The [installation and source-build guide](docs/install_toolchain.md) includes ch
 If you have the SDK installed, [compile a Zig program](#use-the-packaged-compiler).
 From a fresh clone, [build the standalone optimizer](#build-the-standalone-optimizer).
 
+The local C development SDK adds `zig cc` for x86-64 Linux. Compile C objects,
+link with the host GNU libc, or build a static executable with the SDK's bundled
+musl sources. [Install the local C SDK](docs/install_toolchain.md#local-c-development-sdk) · [C compilation and ABI results](docs/evidence/direct_c_sdk_x86_64.md)
+
 ## Use the packaged compiler
 
 Install the G2.1 archive with the original G2 driver and libraries and the

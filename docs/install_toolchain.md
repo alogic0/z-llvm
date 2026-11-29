@@ -64,6 +64,41 @@ path for `--zllvm-object-provider` on subsequent compilations. When copying
 the archive to another machine, include the manifest and use its SHA-256
 values for both checks.
 
+## Local C development SDK
+
+Local preview 2 includes the Zig driver, Aro frontend, `z_llvm` emitter, GNU
+assembler and musl sources for x86-64 Linux. A GNU executable uses the host's
+libc development headers, startup objects and libraries, including the GCC
+startup objects on the tested Ubuntu layout. A static musl build uses the
+SDK's own headers, startup objects and libc. Both routes run with the bundled
+compiler tools.
+
+Copy the files from
+`local-state/validations/sdk-c-support/batch-01/driver-final-package-01/assets/`
+to the target machine. In that directory, verify the assets, extract into a
+fresh directory and compile a standalone program.
+
+```sh
+sha256sum -c SHA256SUMS
+mkdir c-sdk
+tar --zstd -xf zig-z_llvm-0.17.0-c-linux-preview.2-x86_64-linux.tar.zst -C c-sdk
+sdk=$(realpath c-sdk)
+(cd "$sdk" && sha256sum -c BINARIES.sha256)
+printf '%s\n' '#include <stdio.h>' 'int main(void) { return puts("hello") < 0; }' > hello.c
+"$sdk/bin/zig" cc -c hello.c -o hello.o
+"$sdk/bin/zig" cc hello.c -o hello
+./hello
+"$sdk/bin/zig" cc -target x86_64-linux-musl -static hello.c -o hello-musl
+./hello-musl
+```
+
+Both programs print `hello`. The 52,056,916-byte SDK archive has SHA-256
+`25b8c7db0c50ef31f03f6738ef5b65532c1f61633fc496a2f4ba8131239459a3`.
+The first static link builds musl and caches it for subsequent links. The
+accompanying README covers the supported optimization modes, minimal GNU
+sysroots and rebuilding the tools from the supplied source archives.
+[Installed tests and compile times](evidence/direct_c_sdk_x86_64.md)
+
 ## Build from the pinned sources
 
 The driver and libraries come from Zig revision `bd0e36fa`, as shipped in

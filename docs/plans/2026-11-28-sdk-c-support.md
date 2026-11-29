@@ -1,8 +1,18 @@
 # Direct C compilation in the Zig + z_llvm SDK
 
-**Proposed milestone.** An extracted SDK on baseline x86-64 Linux compiles an unchanged C translation unit with `zig cc -c`, produces a SysV ELF relocatable object, and reports an error if it cannot emit a required definition. The user needs only the SDK for this compile. Deliver GNU-target objects first, a program linked with the host libc next, and a self-contained static musl program last. The initial language scope is C with the constructs covered by each gate.
+**Implemented milestone.** The local x86-64 Linux SDK supports direct C object compilation, GNU executables linked to the host libc, and static executables linked to musl built from the SDK's sources. It reports a compile error when it cannot emit a required definition. [Install the local C development SDK](../install_toolchain.md#local-c-development-sdk)
 
 ## Starting point
+
+### Local implementation available for review
+
+An extracted x86-64 Linux SDK now compiles C objects with Aro and z_llvm and links GNU executables with the host's libc development files. The preview compiled unchanged musl `__month_to_secs.c` with plain `zig cc -c` and with `-O0`. An independent caller checked January, leap-year March and December. In an isolated root, the installed tools built and ran a one-file `puts` program and a two-file program. A separate extraction passed the existing pure-Zig hello test. [Installed object and executable checks](../evidence/direct_c_sdk_x86_64.md#object-and-executable-checks)
+
+The final local archive is `zig-z_llvm-0.17.0-c-linux-preview.2-x86_64-linux.tar.zst` with SHA-256 `25b8c7db0c50ef31f03f6738ef5b65532c1f61633fc496a2f4ba8131239459a3`. The tool and archive identities, corresponding sources, licenses and build instructions are in `local-state/validations/sdk-c-support/batch-01/driver-final-package-01/assets/`.
+
+The subsequent installed SDK05 passed the original two-way Clang ABI fixture in default mode and with the tested `-O0`, `-O3` and `-Os` configurations. This includes an exhausted register bank, variadic calls and mixed integer/floating-point structures. Each of the six unchanged musl behavior probes passed through both compilers. The tiny GNU object took 33–34 ms to compile with fresh caches in the two measured orders. A fresh three-file executable took 7.5–8.0 s, including the first build of `compiler_rt`. The unchanged executable build took 48–52 ms. [GNU compile times](../evidence/direct_c_sdk_x86_64.md#gnu-compile-times-on-the-packaged-sdk)
+
+The final SDK rebuilt all 1,030 C and 23 assembly members from the pinned x86-64 musl selection. Every member matched the LLVM-built reference on defined public symbols, ELF binding and visibility, data sizes and aliases. The ordinary static compiler command linked an executable that printed `static musl` in a root containing only that executable. Independent callers also exercised TLS and thread creation, formatted I/O, long-double parsing, `aio_cancel` and six C functions called from Zig. [Static musl qualification](../evidence/direct_c_sdk_x86_64.md#static-musl-qualification)
 
 G2.1 ships Zig `bd0e36fa` and provider `b2fc2e87`. The driver already sends textual LLVM IR from a finalized `std.zig.llvm.Builder` to the provider for Zig code. Its C object path, `Compilation.updateCObject`, immediately refuses Aro. The packaged `zig cc` probe confirmed that refusal. In the pinned Aro code, a block-scope static variable reaches the unimplemented `CodeGen.genVar`. The proposed first source actually needs this feature. [SDK release and pinned sources](https://github.com/alogic0/z-llvm/releases/tag/sdk-0.17.0-g2.1) · [Existing driver handoff](../evidence/finalized_zig_builder_handoff_20261119.md)
 
