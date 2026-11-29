@@ -185,6 +185,11 @@ fn promoteMultiBlockSlot(
 
     function.blocks.items[alloca_block_index].instructions.items[alloca_instruction_index].removed = true;
     try renameSlot(allocator, function, graph, children.items, phi_names, slot, 0, null);
+    // The entry dominator tree excludes dead blocks. Their outgoing edges
+    // still need an incoming value in each PHI we inserted at a live join.
+    for (1..block_count) |index| {
+        if (!dom.dominates(0, index)) try renameSlot(allocator, function, graph, children.items, phi_names, slot, index, null);
+    }
 }
 
 fn blockStoresSlot(block: ir.BasicBlock, slot: []const u8) bool {

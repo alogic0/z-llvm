@@ -363,14 +363,16 @@ fn uniqueCriticalEdgeBlockName(
     predecessor_name: []const u8,
     target_name: []const u8,
 ) ![]const u8 {
+    const from = nameStem(predecessor_name);
+    const to = nameStem(target_name);
     var suffix: usize = 0;
     while (true) : (suffix += 1) {
         const candidate = if (suffix == 0)
-            try std.fmt.allocPrint(allocator, "{s}.{s}_crit_edge", .{ predecessor_name, target_name })
+            try std.fmt.allocPrint(allocator, "{s}.{s}_crit_edge", .{ from, to })
         else
-            try std.fmt.allocPrint(allocator, "{s}.{s}_crit_edge{}", .{ predecessor_name, target_name, suffix });
+            try std.fmt.allocPrint(allocator, "{s}.{s}_crit_edge{}", .{ from, to, suffix });
         errdefer allocator.free(candidate);
-        if (function.blockIndex(candidate) == null) return try module.ownString(candidate);
+        if (!hasResultName(function, candidate)) return try module.ownString(candidate);
         allocator.free(candidate);
     }
 }
@@ -571,13 +573,19 @@ fn replaceScalarWithPhi(
     replaceValue(function, old_result, .{ .named = phi_result });
 }
 
+// Numeric slots and quoted identifiers cannot be extended by appending
+// unquoted text. The uniqueness check includes all local names.
+fn nameStem(name: []const u8) []const u8 {
+    return if (name.len != 0 and name[0] != '"' and !std.ascii.isDigit(name[0])) name else "gvn";
+}
+
 fn uniquePreResultName(allocator: std.mem.Allocator, module: *ir.Module, function: ir.Function, base: []const u8) ![]const u8 {
     var suffix: usize = 0;
     while (true) : (suffix += 1) {
         const candidate = if (suffix == 0)
-            try std.fmt.allocPrint(allocator, "{s}.pre", .{base})
+            try std.fmt.allocPrint(allocator, "{s}.pre", .{nameStem(base)})
         else
-            try std.fmt.allocPrint(allocator, "{s}.pre{}", .{ base, suffix });
+            try std.fmt.allocPrint(allocator, "{s}.pre{}", .{ nameStem(base), suffix });
         errdefer allocator.free(candidate);
         if (!hasResultName(function, candidate)) return try module.ownString(candidate);
         allocator.free(candidate);
@@ -601,9 +609,9 @@ fn uniqueScalarPrePhiName(allocator: std.mem.Allocator, module: *ir.Module, func
     var suffix: usize = 0;
     while (true) : (suffix += 1) {
         const candidate = if (suffix == 0)
-            try std.fmt.allocPrint(allocator, "{s}.pre-phi", .{base})
+            try std.fmt.allocPrint(allocator, "{s}.pre-phi", .{nameStem(base)})
         else
-            try std.fmt.allocPrint(allocator, "{s}.pre-phi{}", .{ base, suffix });
+            try std.fmt.allocPrint(allocator, "{s}.pre-phi{}", .{ nameStem(base), suffix });
         errdefer allocator.free(candidate);
         if (!hasResultName(function, candidate)) return try module.ownString(candidate);
         allocator.free(candidate);
@@ -612,12 +620,13 @@ fn uniqueScalarPrePhiName(allocator: std.mem.Allocator, module: *ir.Module, func
 
 fn hasResultName(function: ir.Function, name: []const u8) bool {
     for (function.params.items) |param| {
-        if (std.mem.eql(u8, param.name, name)) return true;
+        if (ir.identifiers.eql(param.name, name)) return true;
     }
     for (function.blocks.items) |block| {
+        if (ir.identifiers.eql(block.name, name)) return true;
         for (block.instructions.items) |instruction| {
             if (instruction.result) |result| {
-                if (std.mem.eql(u8, result, name)) return true;
+                if (ir.identifiers.eql(result, name)) return true;
             }
         }
     }

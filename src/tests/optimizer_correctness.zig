@@ -418,3 +418,53 @@ test "sccp joins executable values outside its folding repertoire" {
         try std.testing.expect(joined.terminator.?.ret.value.? == .named);
     }
 }
+
+test "mem2reg supplies PHI values on edges from unreachable blocks" {
+    var module = try optimize(
+        \\define i32 @pick(i1 %condition) {
+        \\entry:
+        \\  %p = alloca i32
+        \\  store i32 7, ptr %p
+        \\  br i1 %condition, label %alt, label %join
+        \\alt:
+        \\  store i32 9, ptr %p
+        \\  br label %join
+        \\dead:
+        \\  br i1 %condition, label %join, label %join
+        \\join:
+        \\  %v = load i32, ptr %p
+        \\  ret i32 %v
+        \\}
+    , "mem2reg");
+    defer module.deinit();
+    const phi = module.functions.items[0].blocks.items[4].instructions.items[0].kind.phi;
+    try std.testing.expectEqual(4, phi.incoming.items.len);
+}
+
+test "GVN splits edges from numbered blocks with valid unique local names" {
+    var module = try optimize(
+        \\define i32 @pick(i32 %x, i1 %a, i1 %b) {
+        \\entry:
+        \\  br i1 %a, label %0, label %1
+        \\0:
+        \\  %v = sub i32 %x, 1
+        \\  br label %2
+        \\1:
+        \\  br i1 %b, label %2, label %other
+        \\2:
+        \\  %3 = sub i32 %x, 1
+        \\  ret i32 %3
+        \\other:
+        \\  ret i32 0
+        \\}
+    , "gvn");
+    defer module.deinit();
+    const f = module.functions.items[0];
+    try std.testing.expectEqual(6, f.blocks.items.len);
+    for (f.blocks.items) |block| {
+        try std.testing.expect(ir.identifiers.isValid(block.name));
+        for (block.instructions.items) |inst| {
+            if (inst.result) |name| try std.testing.expect(ir.identifiers.isValid(name));
+        }
+    }
+}
