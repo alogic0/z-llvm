@@ -447,7 +447,7 @@ pub const residual_function_fingerprints = [_]FunctionFingerprint{
     .{ .source = "composed_selector_fp.zig", .function = "lowerFloatToHalf", .body_sha256 = "ee1a865fa09595be9ac940a938d7ec3b5996b25a835a92afa7b17fbb72016960" },
     .{ .source = "composed_selector_fp.zig", .function = "lowerHalfExtension", .body_sha256 = "86cd446354c4986acf2cc70c24d18f69f054f2a38703ab9ee7f2e47ae1e6be2c" },
 
-    .{ .source = "composed_selector_frame.zig", .function = "prepareStackFrameWithLiveness", .body_sha256 = "0befc9197540cd145e156c651320653e331d8c78bdcb162f0aa9d122290be34b" },
+    .{ .source = "composed_selector_frame.zig", .function = "prepareStackFrameWithLiveness", .body_sha256 = "502cbf57185c5c6a354d975bd05cf626b6882d6029b09e37eac605da8d06fb86" },
 
     .{ .source = "composed_selector_impl.zig", .function = "bindParams", .body_sha256 = "01b835fa859d09d575ed5629727ead3fe06a58b06acf37cbf1bd8e263d36b186" },
     .{ .source = "composed_selector_impl.zig", .function = "bindPhiResults", .body_sha256 = "283fc0d5adddb7c7ac2fad47020bf99b026be3e2c09accabd0077d6e8b7abcf8" },
