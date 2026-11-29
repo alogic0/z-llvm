@@ -11,6 +11,12 @@ Local SDK preview 2 compiles C objects, links GNU programs against the host libc
 
 Plain C and `-O0` verify the IR before emission. The optimized routes verify the IR before and after the provider's `release-o3` or `release-oz` sequence. Unsupported levels such as `-O2` produce a diagnostic. The supported scope is x86-64 Linux C in the tested modes. The final provider also passed 2,598 unit tests in each of Debug and ReleaseFast.
 
+## Distribution regression tests
+
+The first distribution run stopped when a test expected the compiler to reject a valid weak function alias. Independent links confirmed that a caller used the weak function by default and selected a separately compiled strong definition when present. An alias targeting an undefined declaration still failed before object publication.
+
+With the test corrected at `461d9171`, the full suite passed all 17 gates using the same packaged provider. In each of ReleaseFast, ReleaseSafe and ReleaseSmall, it compiled and linked 100 fresh Zig functions and ran 12 selected programs. An independent reader also checked expected stdout and empty stderr for all 2,133 executions covering 237 registered cases, three modes and three compilation routes. The original failure, focused alias checks and successful full run are recorded separately in `final-sdk-serial-01`, `module-controls-01` and `final-sdk-serial-02` under the evidence directory named below.
+
 ## Static musl qualification
 
 A single `zig cc -target x86_64-linux-musl -static hello.c -o hello` command with fresh caches built the startup object and all **1,030 C and 23 assembly members** of `libc.a`. The executable checked its argument and printed `static musl` in a root containing only that executable. Its ELF has no dynamic interpreter or shared-library dependencies. The final libc archive had SHA-256 `6ac1e804534dd000784082a69502015ea3999a900e50cd59628a284cd6d2ff86`.
