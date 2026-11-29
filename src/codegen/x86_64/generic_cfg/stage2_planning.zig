@@ -1038,7 +1038,7 @@ fn selectorInstructionResultMetadata(instruction: ir.Instruction) ?VirtualRegMet
         .phi => |phi| selectorValueMetadata(phi.ty),
         .extractvalue => |extract| selectorValueMetadata(extract.result_ty),
         .gep => .{ .class = .stack_pointer, .bits = 64 },
-        .alloca => .{ .class = .stack_object, .bits = 0 },
+        .alloca => |a| if (a.count == null) .{ .class = .stack_object, .bits = 0 } else selectorValueMetadata(.ptr),
         .atomicrmw => |rmw| selectorValueMetadata(rmw.ty),
         .store,
         .cmpxchg,
@@ -1231,8 +1231,8 @@ fn collectPressureExemptValues(exempt_values: *NameSet, function: ir.Function) !
                             changed = true;
                         }
                     },
-                    .alloca => {
-                        if (!exempt_values.contains(result)) {
+                    .alloca => |a| {
+                        if (a.count == null and !exempt_values.contains(result)) {
                             try exemptValuesPut(exempt_values, result);
                             changed = true;
                         }
@@ -1342,7 +1342,8 @@ fn collectInstructionUses(stage_block: *StageTwoBlock, instruction: ir.Instructi
             try addBlockUse(stage_block, select.false_value, pressure_exempt_values);
         },
         .phi => {},
-        .alloca, .fence => {},
+        .alloca => |a| if (a.count) |count| try addBlockUse(stage_block, count.value, pressure_exempt_values),
+        .fence => {},
         .load => |load| try addBlockUse(stage_block, load.ptr, pressure_exempt_values),
         .store => |store| {
             try addBlockUse(stage_block, store.value, pressure_exempt_values);
@@ -1424,7 +1425,8 @@ pub fn collectInstructionNamedUses(uses: anytype, instruction: ir.Instruction, p
             try addNamedPressureUse(uses, select.false_value, pressure_exempt_values);
         },
         .phi => {},
-        .alloca, .fence => {},
+        .alloca => |a| if (a.count) |count| try addNamedPressureUse(uses, count.value, pressure_exempt_values),
+        .fence => {},
         .load => |load| try addNamedPressureUse(uses, load.ptr, pressure_exempt_values),
         .store => |store| {
             try addNamedPressureUse(uses, store.value, pressure_exempt_values);

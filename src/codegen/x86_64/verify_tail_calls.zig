@@ -43,7 +43,7 @@ pub fn prove(function: machine.MachineFunction) !?[]?u32 {
     const affected = for (function.instructions.items) |inst| {
         if (inst == .direct_jump or inst == .tail_jump_rax) break true;
     } else false;
-    if (!affected and !function.requires_stack_guard) return null;
+    if (!affected and !function.requires_stack_guard and !function.has_dynamic_stack) return null;
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -65,7 +65,8 @@ pub fn prove(function: machine.MachineFunction) !?[]?u32 {
         }
         switch (inst) {
             .stack_guard_save, .stack_guard_check => |slot| {
-                if (depth < 8 or slot != depth - 8) return error.InvalidStackGuardSlot;
+                const overhead: u32 = if (function.has_dynamic_stack) 24 else 8;
+                if (depth < overhead or slot != depth - overhead) return error.InvalidStackGuardSlot;
             },
             .direct_jump, .tail_jump_rax, .ret => {
                 if (depth != 0) return error.UnbalancedStackFrame;

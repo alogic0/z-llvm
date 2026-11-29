@@ -194,7 +194,7 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
     var uses = Uses.init(allocator);
     defer uses.deinit();
     for (function.blocks.items) |block| for (block.instructions.items) |inst| {
-        if (inst.removed or inst.result == null or inst.kind != .alloca) continue;
+        if (inst.removed or inst.result == null or inst.kind != .alloca or inst.kind.alloca.count != null) continue;
         const ty = inst.kind.alloca.allocated_ty;
         if (ty == .aggregate and helpers.parseI32ArrayType(ty) == null) continue;
         const layout = slotLayout(context, ty) orelse continue;
@@ -217,7 +217,7 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
         // Leave this object's allocation and uses intact; independent eligible
         // allocations can still receive their ordinary pointer-valued views.
         if (!usage.bounded) continue;
-        if (!alloca.isSingleObject() or alloca.allocated_ty_addrspace != null) return null;
+        if (alloca.allocated_ty_addrspace != null) return null;
         var alignment = layout.alignment;
         if (alloca.attrs) |attrs| {
             const text = std.mem.trim(u8, attrs, " \t\r\n");

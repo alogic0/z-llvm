@@ -85,6 +85,7 @@ fn isColdAssumeBundle(bundle: []const u8) bool {
 }
 
 pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir.CallInst) !?Diagnostic {
+    if (@import("dynamic_stack.zig").operation(call.callee)) |op| return @import("dynamic_stack.zig").lowerCall(selector, result, call, op);
     if (@import("constrained_fp.zig").isIntrinsic(call.callee)) return @import("constrained_fp.zig").lower(selector, result, call);
     if (!selector.terminal_tail_call) {
         if (call.va_arg) return .{ .no_emitter = "va-arg-requires-lowering" };
@@ -258,7 +259,7 @@ pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
     const physical_return = if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
     if (indirect_target) |frame| {
         if (needs_alignment) return .{ .no_spill_envelope = "composed-block-indirect-frame" };
-        const displacement = std.math.add(u32, try frame.byteOffset(), pushed_bytes) catch return .{ .no_spill_envelope = "composed-block-indirect-offset" };
+        const displacement = std.math.add(u32, try frame.byteOffset(), if (selector.machine.has_dynamic_stack) 0 else pushed_bytes) catch return .{ .no_spill_envelope = "composed-block-indirect-offset" };
         try selector.machine.instructions.append(selector.allocator, .{ .load_stack_disp32_rax = displacement });
         try selector_state.emitEflagsInstruction(selector, .{ .indirect_call_rax = physical_return }, .clobber);
     } else if (transaction != null)
@@ -340,7 +341,7 @@ fn pushStackArguments(selector: *ComposedBlockSelector, sources: []const ?FrameI
     while (index != 0) {
         index -= 1;
         if (sources[index]) |source| {
-            const displacement = try std.math.add(u32, try source.byteOffset(), pushed_bytes);
+            const displacement = try std.math.add(u32, try source.byteOffset(), if (selector.machine.has_dynamic_stack) 0 else pushed_bytes);
             try selector.machine.instructions.append(selector.allocator, .{ .push_stack_disp32 = displacement });
         } else try selector_frame.appendSubRsp(selector, 8);
         pushed_bytes += 8;
