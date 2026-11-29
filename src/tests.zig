@@ -104,6 +104,7 @@ comptime {
     _ = @import("codegen/x86_64/generic_cfg/call_values_tests.zig");
     _ = @import("codegen/x86_64/generic_cfg/select_values_tests.zig");
     _ = @import("codegen/x86_64/inline_asm_tests.zig");
+    _ = @import("codegen/x86_64/stack_guard.zig");
     _ = @import("codegen/x86_64/generic_cfg/pair_arithmetic_tests.zig");
     _ = @import("codegen/x86_64/generic_cfg/constant_pair_tests.zig");
     _ = @import("codegen/x86_64/generic_cfg/flag_pair_values_tests.zig");

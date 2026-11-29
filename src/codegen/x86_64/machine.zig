@@ -820,6 +820,9 @@ pub const Instruction = union(enum) {
     indirect_jump: struct { reg: ArgReg, targets: []const []const u8 },
     syscall,
     pause,
+    /// Save or check the x86-64 Linux TLS stack guard at this RSP displacement.
+    stack_guard_save: u32,
+    stack_guard_check: u32,
     ud2,
     ret,
     tail_jump_rax,
@@ -845,6 +848,7 @@ pub const MachineFunction = struct {
     instructions: std.ArrayList(Instruction),
     owned_labels: std.ArrayList([]const u8),
     source_map: @import("debug_locations.zig").SourceMap = .{},
+    requires_stack_guard: bool = false,
     codegen_path: CodegenPath,
     selection_owner: SelectionOwner,
     entry_xmm_defined_bits: [8]u16,

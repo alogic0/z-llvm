@@ -207,11 +207,11 @@ pub fn tryLowerComposedCfgObserved(
                 .{ .movq_rax_xmm = .xmm0 },
             });
         }
-        try selector_frame.appendAddRsp(&composed, composed.stack_frame_bytes);
+        try selector_frame.releaseForReturn(&composed);
         try machine.instructions.append(allocator, .ret);
     }
     try selector_state.validateEflagsInstructions(&composed, machine.instructions.items[start_len..], start_len);
-    try compactFrame(&composed, function);
+    if (!machine.requires_stack_guard) try compactFrame(&composed, function);
     if (start_len == 0) @import("loop_word_register.zig").promote(function, machine.instructions.items);
     return .selected;
 }
@@ -796,7 +796,7 @@ pub fn tryLowerComposedBlockObserved(
     };
     try machine.source_map.record(allocator, term_begin, machine.instructions.items.len, @import("../debug_locations.zig").terminatorMetadata(terminator));
     try selector_state.validateEflagsInstructions(&composed, machine.instructions.items[start_len..], start_len);
-    try compactFrame(&composed, function);
+    if (!machine.requires_stack_guard) try compactFrame(&composed, function);
     return .selected;
 }
 

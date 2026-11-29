@@ -116,7 +116,7 @@ fn tryLowerObservedInner(
                 if (!inst.removed and inst.kind == .alloca and !inst.kind.alloca.isSingleObject())
                     return .{ .unsupported = .{ .no_emitter = "alloca-count" } };
             };
-            if (normalized.whole_function) |form| {
+            if (if (machine.requires_stack_guard) null else normalized.whole_function) |form| {
                 try legacy_lowering.lower(allocator, machine, form);
                 if (machine.selection_owner != .unassigned) return error.SelectionOwnerAlreadyAssigned;
                 machine.selection_owner = .legacy_envelope;
@@ -309,7 +309,7 @@ fn selectReady(
                 }
             },
             .unsupported_control_flow => {
-                if (function.blocks.items.len > 1) {
+                if (machine.requires_stack_guard or function.blocks.items.len > 1) {
                     return tryLowerComposedCfgFailClosed(allocator, machine, function, module_context, observer);
                 }
                 return inspected;
@@ -317,7 +317,7 @@ fn selectReady(
             else => return inspected,
         },
     }
-    if (function.blocks.items.len > 1) {
+    if (machine.requires_stack_guard or function.blocks.items.len > 1) {
         return tryLowerComposedCfgFailClosed(allocator, machine, function, module_context, observer);
     }
     switch (try tryLowerComposedBlockFailClosed(allocator, machine, function, module_context, observer)) {
@@ -409,6 +409,7 @@ const SelectionTransaction = struct {
         transaction.machine.symbol_visibility = transaction.snapshot.symbol_visibility;
         transaction.machine.symbol_alignment = transaction.snapshot.symbol_alignment;
         transaction.machine.ret_ty = transaction.snapshot.ret_ty;
+        transaction.machine.requires_stack_guard = transaction.snapshot.requires_stack_guard;
         transaction.machine.codegen_path = transaction.snapshot.codegen_path;
         transaction.machine.entry_xmm_defined_bits = transaction.snapshot.entry_xmm_defined_bits;
         transaction.machine.selection_owner = transaction.snapshot.selection_owner;
@@ -424,6 +425,7 @@ const SelectionTransaction = struct {
                     !std.mem.eql(u8, name, "symbol_visibility") and
                     !std.mem.eql(u8, name, "symbol_alignment") and
                     !std.mem.eql(u8, name, "ret_ty") and
+                    !std.mem.eql(u8, name, "requires_stack_guard") and
                     !std.mem.eql(u8, name, "instructions") and
                     !std.mem.eql(u8, name, "owned_labels") and
                     !std.mem.eql(u8, name, "source_map") and
@@ -457,7 +459,7 @@ fn tryOriginalComposedForm(
             else => return false,
         },
     }
-    if (function.blocks.items.len > 1) {
+    if (machine.requires_stack_guard or function.blocks.items.len > 1) {
         return (try tryLowerComposedCfgFailClosed(allocator, machine, function, module_context, observer)) == .selected;
     }
     return (try tryLowerComposedBlockFailClosed(allocator, machine, function, module_context, observer)) == .selected;

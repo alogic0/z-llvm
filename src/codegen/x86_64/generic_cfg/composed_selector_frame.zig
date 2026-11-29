@@ -190,7 +190,7 @@ pub fn prepareStackFrameWithLiveness(selector: *ComposedBlockSelector, function:
 
     const pressure = try stage2_planning.framePressure(selector.allocator, function, frame_liveness);
     const saw_scalar_preservation = scalar_conversions > 1 or saw_scalar_literal;
-    const reserve_spill_area = saw_scalar_preservation or saw_stack_arguments or saw_alloca or pressure.exceedsNoSpill() or saw_phi or saw_fixed_smul_overflow or saw_wide_icmp or saw_pair_intrinsic or saw_scalar_sse_call or saw_memory_fill or saw_int_to_fp_cast or (selector.allocation_plan != null and (selector.allocation_plan.?.spill_slots != 0 or selector.allocation_plan.?.preservation_spill_slots != 0));
+    const reserve_spill_area = selector.machine.requires_stack_guard or saw_scalar_preservation or saw_stack_arguments or saw_alloca or pressure.exceedsNoSpill() or saw_phi or saw_fixed_smul_overflow or saw_wide_icmp or saw_pair_intrinsic or saw_scalar_sse_call or saw_memory_fill or saw_int_to_fp_cast or (selector.allocation_plan != null and (selector.allocation_plan.?.spill_slots != 0 or selector.allocation_plan.?.preservation_spill_slots != 0));
     const spill_reserved_bytes = std.math.add(u32, spillReservedBytes(selector, reserve_spill_area) orelse return .{ .no_spill_envelope = "composed-block-spill-frame-size" }, std.math.mul(u32, std.math.add(u32, outgoing_stack_slots, atomic_slots) catch return .{ .no_spill_envelope = "scalar-atomic-frame-size" }, 8) catch return .{ .no_spill_envelope = "scalar-atomic-frame-size" }) catch return .{ .no_spill_envelope = "composed-block-call-stack-frame-size" };
     if (spill_reserved_bytes > max_frame_bytes - 24) return .{ .no_spill_envelope = "composed-block-stack-frame-limit" };
     payload_bytes = if (saw_array_alloca) @max(spill_reserved_bytes, stage2SpillReservedBytes()) else 0;
@@ -258,11 +258,17 @@ pub fn prepareStackFrameWithLiveness(selector: *ComposedBlockSelector, function:
         if (saw_scalar_preservation or saw_stack_arguments or pressure.exceedsNoSpill() or saw_phi or saw_fixed_smul_overflow or saw_wide_icmp or saw_pair_intrinsic or saw_scalar_sse_call or saw_memory_fill or saw_int_to_fp_cast or (selector.allocation_plan != null and selector.allocation_plan.?.preservation_spill_slots != 0)) payload_bytes = spill_reserved_bytes;
     }
 
+    if (selector.machine.requires_stack_guard) {
+        const locals = @max(payload_bytes, spill_reserved_bytes);
+        payload_bytes = std.math.add(u32, std.mem.alignForward(u32, locals, 8), 8) catch return .{ .no_spill_envelope = "stack-guard-frame-size" };
+    }
     if (payload_bytes == 0) return null;
     const frame_bytes = alignedCallFrameBytes(payload_bytes) orelse return .{ .no_spill_envelope = "composed-block-stack-array-size" };
     if (frame_bytes > max_frame_bytes) return .{ .no_spill_envelope = "composed-block-stack-frame-limit" };
     try allocateFrame(selector, frame_bytes);
     selector.stack_frame_bytes = frame_bytes;
+    if (selector.machine.requires_stack_guard)
+        try selector.machine.instructions.append(selector.allocator, .{ .stack_guard_save = frame_bytes - 8 });
     selector.stack_slot_allocated = scalar_slot_count != 0;
     selector.stack_array_allocated = array_count != 0;
     selector.stack_array_count = array_count;
@@ -327,4 +333,15 @@ pub fn appendAddRsp(selector: *ComposedBlockSelector, bytes: u32) !void {
         else
             try selector.machine.instructions.append(selector.allocator, .{ .add_rsp_imm32 = bytes }),
     }
+}
+
+/// User code may change the guard during a call. Check before restoring RSP;
+/// R11 is scratch across the SysV ABI and carries no argument or return lane.
+pub fn releaseForReturn(selector: *ComposedBlockSelector) !void {
+    const size = selector.stack_frame_bytes;
+    if (selector.machine.requires_stack_guard) {
+        if (size < 8) return error.MissingStackGuardSlot;
+        try selector.machine.instructions.append(selector.allocator, .{ .stack_guard_check = size - 8 });
+    }
+    if (size != 0) try appendAddRsp(selector, size);
 }

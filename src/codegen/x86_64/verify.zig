@@ -10,6 +10,7 @@ pub fn verifyFunction(function: MachineFunction) !void {
 
 fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.mem.Allocator) !void {
     try @import("function_alignment.zig").validate(function.symbol_alignment);
+    if (function.requires_stack_guard) try @import("stack_guard.zig").verifyExits(function);
     const tail_depths = try @import("verify_tail_calls.zig").prove(function);
     defer if (tail_depths) |depths| std.heap.page_allocator.free(depths);
     try @import("verify_x87.zig").verify(function);
@@ -21,7 +22,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
             for (jump.targets) |target_name| if (!labels.contains(function, target_name)) return error.InvalidBranchTarget;
         },
         .linux_syscall => |count| if (count > 6) return error.UnsupportedCodegenInstruction,
-        .pause, .read_thread_pointer_rax, .linux_clone_trampoline, .register_snapshot_rdi, .cpuid_packed, .xgetbv_eax, .valgrind_client_request => {},
+        .stack_guard_save, .stack_guard_check, .pause, .read_thread_pointer_rax, .linux_clone_trampoline, .register_snapshot_rdi, .cpuid_packed, .xgetbv_eax, .valgrind_client_request => {},
         .je, .jne, .jo, .jc, .jp, .js, .jae, .jle, .jmp => |target_name| if (!labels.contains(function, target_name)) return error.InvalidBranchTarget,
         .push_byval_tail_arg_ptr => |copy| try validateByvalTail(copy.offset, copy.len),
         .push_byval_tail_stack_ptr => |copy| try validateByvalTail(copy.offset, copy.len),
@@ -520,6 +521,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
             .x87_st0_i80_rax_rdx => eax_defined = true,
             .x87_binary_pop, .x87_sqrt_st0 => {},
             .pause => {},
+            .stack_guard_save, .stack_guard_check => if (rsp_mod16 != 0) return error.UnalignedStackGuardFrame,
             .read_thread_pointer_rax, .linux_clone_trampoline, .linux_syscall, .register_snapshot_rdi, .cpuid_packed, .xgetbv_eax => eax_defined = true,
             .valgrind_client_request => {},
             .indirect_jump => saw_terminator = true,
@@ -800,7 +802,7 @@ fn finalReturnJoin(function: MachineFunction) ?usize {
         index -= 1;
         switch (instructions[index]) {
             .label => return index,
-            .add_rsp_8, .add_rsp_24, .add_rsp_40, .add_rsp_56, .add_rsp_imm8, .add_rsp_imm32 => {},
+            .stack_guard_check, .add_rsp_8, .add_rsp_24, .add_rsp_40, .add_rsp_56, .add_rsp_imm8, .add_rsp_imm32 => {},
             else => return null,
         }
     }
@@ -930,7 +932,7 @@ const BranchLabels = struct {
 
 fn hasLabel(function: MachineFunction, name: []const u8) bool {
     for (function.instructions.items) |instruction| switch (instruction) {
-        .pause, .read_thread_pointer_rax, .linux_clone_trampoline, .linux_syscall, .register_snapshot_rdi, .cpuid_packed, .xgetbv_eax, .valgrind_client_request, .indirect_jump => {},
+        .stack_guard_save, .stack_guard_check, .pause, .read_thread_pointer_rax, .linux_clone_trampoline, .linux_syscall, .register_snapshot_rdi, .cpuid_packed, .xgetbv_eax, .valgrind_client_request, .indirect_jump => {},
         .label => |label_name| if (std.mem.eql(u8, label_name, name)) return true,
         .mov_imm_eax,
         .mov_imm_rax,

@@ -269,15 +269,25 @@ pub fn lowerFunctionWithOptions(
     machine.symbol_alignment = try @import("function_alignment.zig").fromAttributes(function.attrs);
     machine.entry_xmm_defined_bits = sysv_abi.entryXmmDefinedBits(function);
     errdefer machine.deinit(allocator);
+    if (options.module_context) |ctx| if (ctx.stack_guards) {
+        const attributes = @import("../../ir/function_attributes.zig");
+        const attrs = source.attrs orelse "";
+        machine.requires_stack_guard = attributes.contains(attrs, ctx.attribute_groups, "sspreq");
+        if (!machine.requires_stack_guard and (attributes.contains(attrs, ctx.attribute_groups, "sspstrong") or attributes.contains(attrs, ctx.attribute_groups, "ssp")))
+            return error.UnsupportedStackGuardPolicy;
+        if (machine.requires_stack_guard and parsed_triple.supportedTarget() == null) return error.UnsupportedStackGuardTarget;
+        if (machine.requires_stack_guard and (!options.generic_cfg_selector or attributes.contains(attrs, ctx.attribute_groups, "naked")))
+            return error.UnsupportedStackGuardFunction;
+    };
     if (options.module_context) |ctx| if (ctx.debug_metadata != null) {
         machine.source_map.subprogram = try @import("debug_locations.zig").attachmentId(source.attrs) orelse
             return error.MissingDebugSubprogram;
     };
 
-    if (try @import("linux_runtime_asm.zig").lowerNaked(allocator, &machine, function, options.module_context))
+    if (!machine.requires_stack_guard and try @import("linux_runtime_asm.zig").lowerNaked(allocator, &machine, function, options.module_context))
         return try finishStructuralFallback(&machine);
 
-    if (machine.source_map.subprogram == null and try @import("scalar_compare_wrappers.zig").lower(allocator, &machine, function))
+    if (!machine.requires_stack_guard and machine.source_map.subprogram == null and try @import("scalar_compare_wrappers.zig").lower(allocator, &machine, function))
         return try finishStructuralFallback(&machine);
 
     if (options.generic_cfg_selector) {
@@ -294,6 +304,8 @@ pub fn lowerFunctionWithOptions(
             },
         }
     }
+
+    if (machine.requires_stack_guard) return error.UnsupportedStackGuardFunction;
 
     // A byval80 pointer has a memory-only ABI. Only the checked private carrier
     // path above may select it; pointer-based structural fallbacks cannot.

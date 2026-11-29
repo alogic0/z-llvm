@@ -1078,6 +1078,11 @@ fn collectCallRelocations(
                     .addend = -4,
                 });
             },
+            .stack_guard_check => {
+                const guard = @import("../codegen/x86_64/stack_guard.zig");
+                const index = try symbolIndexForCall(allocator, symbols, symbol_indices, guard.failure_symbol);
+                try relocations.append(allocator, .{ .offset = function_offset + offset + guard.failure_relocation_offset, .symbol_index = index, .kind = 4, .addend = -4 });
+            },
             .noreturn_direct_call => |symbol| {
                 const symbol_index = try symbolIndexForCall(allocator, symbols, symbol_indices, symbol);
                 try relocations.append(allocator, .{
