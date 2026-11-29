@@ -770,6 +770,7 @@ pub const Instruction = union(enum) {
     volatile_roundtrip_rdi_esi_eax,
     load_global_i32_eax: []const u8,
     load_global_ptr_rax: []const u8,
+    load_got_address_rax: []const u8,
     lea_global_rax: []const u8,
     lea_global_offset_rax: @import("symbol_address.zig").Address,
     /// TLSGD descriptor + __tls_get_addr call, followed by a checked byte offset.

@@ -48,24 +48,32 @@ pub const ReadOnlyModuleContext = struct {
     /// Return a module-owned name only for an admitted function definition or
     /// declaration. Unknown and weak symbols keep their separate boundaries.
     pub fn functionAddress(context: ReadOnlyModuleContext, symbol: []const u8) ?[]const u8 {
+        const address = context.functionPointer(symbol) orelse return null;
+        return if (address.weak) null else address.name;
+    }
+
+    pub const FunctionPointer = struct { name: []const u8, weak: bool };
+
+    pub fn functionPointer(context: ReadOnlyModuleContext, symbol: []const u8) ?FunctionPointer {
         const name = if (std.mem.startsWith(u8, symbol, "@")) symbol[1..] else symbol;
         if (context.findGlobal(name) != null) return null;
-        var found: ?[]const u8 = null;
+        var found: ?FunctionPointer = null;
         for (context.functions) |function| if (ir.identifiers.eql(function.name, name)) {
             if (found != null) return null;
             switch (function.linkage) {
                 .default, .external, .internal, .private => {},
                 else => return null,
             }
-            found = function.name;
+            found = .{ .name = function.name, .weak = false };
         };
-        for (context.declarations) |declaration| if (ir.identifiers.eql(declaration.name, name)) {
+        for (context.declarations) |decl| if (ir.identifiers.eql(decl.name, name)) {
             if (found != null) return null;
-            switch (declaration.linkage) {
-                .default, .external => {},
+            const weak = switch (decl.linkage) {
+                .default, .external => false,
+                .extern_weak => true,
                 else => return null,
-            }
-            found = declaration.name;
+            };
+            found = .{ .name = decl.name, .weak = weak };
         };
         return found;
     }

@@ -1683,6 +1683,7 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .store_f128_xmm0_arg_ptr => |store| try writer.print("\t{s} %xmm0, {}({s})\n", .{ if (store.unaligned) "movups" else "movaps", store.offset, store.reg.name64() }),
             .volatile_roundtrip_rdi_esi_eax => try writer.writeAll("\tmovl %esi, (%rdi)\n\tmovl (%rdi), %eax\n"),
             .load_global_i32_eax => |symbol| try writer.print("\tmovl {s}(%rip), %eax\n", .{symbol}),
+            .load_got_address_rax => |symbol| try writer.print("\tmovq {s}@GOTPCREL(%rip), %rax\n", .{symbol}),
             .load_global_ptr_rax => |symbol| try writer.print("\tmovq {s}(%rip), %rax\n", .{symbol}),
             .lea_global_rax => |symbol| try writer.print("\tleaq {s}(%rip), %rax\n", .{symbol}),
             .lea_global_offset_rax => |address| try writer.print("\tleaq {s}{s}{d}(%rip), %rax\n", .{ address.symbol, if (address.addend < 0) "" else "+", address.addend }),

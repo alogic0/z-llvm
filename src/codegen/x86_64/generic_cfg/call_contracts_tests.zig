@@ -99,9 +99,11 @@ test "call contracts retain module owned function names and reject missing weak 
     defer module.deinit();
     try module.verify();
     var context: machine.ReadOnlyModuleContext = .{
-        .globals = module.globals.items, .named_types = module.named_types.items,
+        .globals = module.globals.items,
+        .named_types = module.named_types.items,
         .target_datalayout = module.target_datalayout,
-        .functions = module.functions.items, .declarations = module.declarations.items,
+        .functions = module.functions.items,
+        .declarations = module.declarations.items,
     };
     const local = context.functionAddress("callee").?;
     const external = context.functionAddress("@external").?;
@@ -113,6 +115,7 @@ test "call contracts retain module owned function names and reject missing weak 
     module.functions.items[1].linkage = .internal;
     module.declarations.items[0].linkage = .extern_weak;
     try std.testing.expect(context.functionAddress("external") == null);
+    try std.testing.expect(context.functionPointer("external").?.weak);
     module.declarations.items[0].linkage = .default;
     for (0..3) |boundary| {
         var output = machine.MachineFunction.init("getter", .ptr);

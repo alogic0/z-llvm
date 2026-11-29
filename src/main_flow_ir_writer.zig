@@ -95,6 +95,7 @@ pub const CodegenEmitOptions = struct {
     codegen_reachable: bool = false,
     dwarf_lines: bool = false,
     noexecstack: bool = false,
+    gnu_assembly: bool = false,
     // Structured modules provide their own direct helper definitions. Imported
     // Zig IR retains the existing external runtime/linker boundary policy.
     resolve_direct_definitions: bool = false,
@@ -467,7 +468,7 @@ pub fn emitCodegenModule(
     }
 
     var machines: std.ArrayList(codegen.x86_64.MachineFunction) = .empty;
-    var assembly_aliases = try @import("codegen/x86_64/module_asm_aliases.zig").parse(allocator, module);
+    var assembly_aliases = if (options.gnu_assembly) null else try @import("codegen/x86_64/module_asm_aliases.zig").parse(allocator, module);
     defer if (assembly_aliases) |*aliases| aliases.deinit(allocator);
     if (assembly_aliases != null and emit == .@"asm") return error.UnsupportedModuleAssembly;
     const all_aliases = if (assembly_aliases) |aliases| aliases.aliases.items else module.aliases.items;
@@ -643,7 +644,12 @@ pub fn emitCodegenModule(
     } else {
         const scope = @import("compilation_profile.zig").enter(options.profile, .object_write);
         defer scope.end();
-        try mc.elf.writeObjectWithModuleContext(allocator, machines.items, if (reachable != null) selected_aliases.items else all_aliases, module_context, stdout);
+        const aliases = if (reachable != null) selected_aliases.items else all_aliases;
+        if (options.gnu_assembly) {
+            const object = try mc.elf.buildObjectWithModuleContext(allocator, machines.items, aliases, module_context);
+            defer allocator.free(object);
+            try @import("mc/gnu_assembly.zig").write(allocator, object, module.module_asm.items, stdout, &stderr_writer.interface);
+        } else try mc.elf.writeObjectWithModuleContext(allocator, machines.items, aliases, module_context, stdout);
         try stdout.flush();
     }
     try stdout.flush();

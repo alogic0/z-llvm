@@ -1795,11 +1795,14 @@ pub fn bindRax(selector: *ComposedBlockSelector, name: []const u8) !void {
 
 /// A global load has no SSA address operand. Keep its accumulator definition
 /// in the state authority, including preservation of previous live values.
-pub fn defineGlobalPointerLoad(selector: *ComposedBlockSelector, result: []const u8, symbol: []const u8) !?Diagnostic {
+pub fn defineGlobalPointerLoad(selector: *ComposedBlockSelector, result: []const u8, symbol: []const u8, source: enum { memory, got }) !?Diagnostic {
     var definition = try AccumulatorDefinitionTransaction.begin(selector);
     defer definition.deinit();
     if (try definition.prepare(.preserve, .spill_live)) |diagnostic| return diagnostic;
-    try selector.machine.instructions.append(selector.allocator, .{ .load_global_ptr_rax = symbol });
+    try selector.machine.instructions.append(selector.allocator, switch (source) {
+        .memory => .{ .load_global_ptr_rax = symbol },
+        .got => .{ .load_got_address_rax = symbol },
+    });
     try definition.define(result, .fullRax());
     try definition.commit();
     return null;

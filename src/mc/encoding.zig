@@ -1844,7 +1844,7 @@ pub fn encodeFunction(allocator: std.mem.Allocator, function: x86_64.MachineFunc
             .store_f128_xmm0_arg_ptr => |store| try encodeF128Xmm0ToArgPtr(&bytes, allocator, store.reg, store.offset, store.unaligned),
             .volatile_roundtrip_rdi_esi_eax => try bytes.appendSlice(allocator, &.{ 0x89, 0x37, 0x8b, 0x07 }),
             .load_global_i32_eax => try bytes.appendSlice(allocator, &.{ 0x8b, 0x05, 0, 0, 0, 0 }),
-            .load_global_ptr_rax => try bytes.appendSlice(allocator, &.{ 0x48, 0x8b, 0x05, 0, 0, 0, 0 }),
+            .load_got_address_rax, .load_global_ptr_rax => try bytes.appendSlice(allocator, &.{ 0x48, 0x8b, 0x05, 0, 0, 0, 0 }),
             .lea_global_rax => try bytes.appendSlice(allocator, &.{ 0x48, 0x8d, 0x05, 0, 0, 0, 0 }),
             .lea_global_offset_rax => try bytes.appendSlice(allocator, &.{ 0x48, 0x8d, 0x05, 0, 0, 0, 0 }),
             .tls_address_rax => |address| {
@@ -2400,7 +2400,7 @@ pub fn instructionSize(instruction: x86_64.Instruction) u32 {
         .store_f128_xmm0_arg_ptr => |store| f128ArgPtrInstructionSize(store.reg, store.offset),
         .volatile_roundtrip_rdi_esi_eax => 4,
         .load_global_i32_eax, .store_eax_global_i32 => 6,
-        .load_global_ptr_rax, .lea_global_rax, .lea_global_offset_rax, .lea_global_rdi, .lea_global_rsi, .lea_global_rdx, .lea_global_arg64 => 7,
+        .load_got_address_rax, .load_global_ptr_rax, .lea_global_rax, .lea_global_offset_rax, .lea_global_rdi, .lea_global_rsi, .lea_global_rdx, .lea_global_arg64 => 7,
         .load_tls_i32_eax, .add_tls_i32_eax, .store_eax_tls_i32 => 8,
         .tls_address_rax => |address| if (address.addend == 0) 16 else 23,
         .atomic_xadd_global_eax => 8,

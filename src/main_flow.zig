@@ -22,7 +22,7 @@ const fatal = main_flow_writer.fatal;
 const Emit = main_flow_writer.Emit;
 
 const usage =
-    \\usage: z_llvm [--emit=ir|asm|obj|ir-writer|semantic-descriptor|selection-owner-manifest] [--target=triple] [--datalayout=layout] [--passes=list|pipeline] [--pipeline=name] [--trace] [--time] [--quiet] [--report-all-codegen-failures] [--generic-cfg-selector] [--codegen-reachable] [--dwarf-lines] [--noexecstack] [--pass-limit=N] [--input-limit=N] <input.ll>
+    \\usage: z_llvm [--emit=ir|asm|obj|ir-writer|semantic-descriptor|selection-owner-manifest] [--target=triple] [--datalayout=layout] [--passes=list|pipeline] [--pipeline=name] [--trace] [--time] [--quiet] [--report-all-codegen-failures] [--generic-cfg-selector] [--codegen-reachable] [--dwarf-lines] [--noexecstack] [--gnu-assembly] [--pass-limit=N] [--input-limit=N] <input.ll>
     \\       z_llvm --emit=ir-writer
     \\       z_llvm --emit=semantic-descriptor
     \\
@@ -30,6 +30,7 @@ const usage =
     \\Supported pipelines: scalar-foundation,memory-foundation,zig-scalar-foundation,debug-o0,zig-debug-accepted,zig-release-safe-accepted,zig-release-fast-accepted,zig-release-small-accepted,aarch64-target-independent,release-o3,release-oz,lto-prelink-o3,lto-prelink-oz
     \\Default input limit: 1048576 bytes
     \\--codegen-reachable selects module dependencies for object/owner output; opaque references retain all definitions.
+    \\--gnu-assembly with --emit=obj --codegen-reachable writes GNU assembler source for the combined native object and file-scope assembly.
     \\Explicit --passes/--pipeline run before IR, object, assembly and owner output. Object emission defaults to no optimization. Codegen traces and timing go to stderr.
     \\Structured adapter envelopes carry explicit passes for execution when their typed module is built; --emit=ir preserves this deferred recipe.
     \\--profile=PATH writes exclusive phase timings and counters as JSON, independently of pass timing.
@@ -58,6 +59,7 @@ pub fn main(init: std.process.Init) !void {
     var codegen_reachable = envFlag(init.environ_map, "ZLLVM_CODEGEN_REACHABLE");
     var dwarf_lines = false;
     var noexecstack = false;
+    var gnu_assembly = false;
     var pass_limit: ?usize = null;
     var input_limit: usize = default_input_limit;
     var emit: Emit = .ir;
@@ -87,6 +89,8 @@ pub fn main(init: std.process.Init) !void {
             generic_cfg_selector = true;
         } else if (std.mem.eql(u8, arg, "--codegen-reachable")) {
             codegen_reachable = true;
+        } else if (std.mem.eql(u8, arg, "--gnu-assembly")) {
+            gnu_assembly = true;
         } else if (std.mem.eql(u8, arg, "--noexecstack")) {
             noexecstack = true;
         } else if (std.mem.eql(u8, arg, "--dwarf-lines")) {
@@ -143,6 +147,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (owner_path != null and emit != .obj) return error.OwnerSidecarRequiresObject;
+    if (gnu_assembly and (emit != .obj or !codegen_reachable)) return error.GnuAssemblyRequiresReachableObject;
     if (noexecstack and emit != .obj) return error.StackNoteRequiresObjectEmission;
     if (dwarf_lines and (emit != .obj or !generic_cfg_selector)) return error.DwarfLinesRequireGenericObjectEmission;
     if (profile_path) |p| {
@@ -239,6 +244,7 @@ pub fn main(init: std.process.Init) !void {
                 .codegen_reachable = codegen_reachable,
                 .dwarf_lines = dwarf_lines,
                 .noexecstack = noexecstack,
+                .gnu_assembly = gnu_assembly,
                 .profile = profile,
                 .owner_output = owner_path,
             });
@@ -282,6 +288,7 @@ pub fn main(init: std.process.Init) !void {
                 .codegen_reachable = codegen_reachable,
                 .dwarf_lines = dwarf_lines,
                 .noexecstack = noexecstack,
+                .gnu_assembly = gnu_assembly,
                 .profile = profile,
                 .owner_output = owner_path,
             });
@@ -320,6 +327,7 @@ pub fn main(init: std.process.Init) !void {
                 .codegen_reachable = codegen_reachable,
                 .dwarf_lines = dwarf_lines,
                 .noexecstack = noexecstack,
+                .gnu_assembly = gnu_assembly,
                 .profile = profile,
                 .owner_output = owner_path,
             });
@@ -361,6 +369,7 @@ pub fn main(init: std.process.Init) !void {
             .codegen_reachable = codegen_reachable,
             .dwarf_lines = dwarf_lines,
             .noexecstack = noexecstack,
+            .gnu_assembly = gnu_assembly,
             .profile = profile,
             .owner_output = owner_path,
         });

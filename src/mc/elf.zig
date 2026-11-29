@@ -222,6 +222,15 @@ fn buildObjectWithOptionalModuleContext(
         });
     }
 
+    if (module_context) |context| for (context.declarations) |decl| {
+        if (decl.linkage != .extern_weak and decl.visibility == .default) continue;
+        const id = symbol_indices.get(decl.name) orelse continue;
+        const sym = &symbols.items[id - 1];
+        if (sym.section_index != 0) continue;
+        if (decl.linkage == .extern_weak) sym.info = 0x20 | (sym.info & 15);
+        sym.other = symbolOtherForVisibility(decl.visibility);
+    };
+
     var strtab: std.ArrayList(u8) = .empty;
     defer strtab.deinit(allocator);
     try strtab.append(allocator, 0);
@@ -1096,12 +1105,12 @@ fn collectCallRelocations(
                     .addend = -4,
                 });
             },
-            .load_global_ptr_rax, .lea_global_rax, .lea_global_rdi, .lea_global_rsi, .lea_global_rdx => |symbol| {
+            .load_got_address_rax, .load_global_ptr_rax, .lea_global_rax, .lea_global_rdi, .lea_global_rsi, .lea_global_rdx => |symbol| {
                 const symbol_index = try symbolIndexForCall(allocator, symbols, symbol_indices, symbol);
                 try relocations.append(allocator, .{
                     .offset = function_offset + offset + 3,
                     .symbol_index = symbol_index,
-                    .kind = 2,
+                    .kind = if (instruction == .load_got_address_rax) 9 else 2,
                     .addend = -4,
                 });
             },

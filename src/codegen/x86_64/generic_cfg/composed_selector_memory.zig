@@ -139,7 +139,7 @@ pub fn lowerLoad(selector: *ComposedBlockSelector, result: ?[]const u8, load: ir
             if (std.mem.indexOf(u8, attrs, "thread_local") != null or std.mem.indexOf(u8, attrs, "addrspace") != null)
                 return .{ .no_emitter = "composed-block-global-pointer-load-boundary" };
         }
-        return selector_state.defineGlobalPointerLoad(selector, result_name, global.name);
+        return selector_state.defineGlobalPointerLoad(selector, result_name, global.name, .memory);
     }
     const is_ptr = load.ty.eql(.ptr);
     const valid_int = if (int_bits) |b| (b >= 1 and b <= 8) or b == 16 or b == 32 or b == 64 or b == 128 else false;
@@ -924,7 +924,9 @@ pub fn lowerGep(selector: *ComposedBlockSelector, result: ?[]const u8, gep: ir.G
             break :global_symbol data.symbol;
         } else function: {
             if (address.addend != 0) return .{ .no_emitter = "composed-block-gep-function-offset" };
-            break :function context.functionAddress(address.symbol) orelse return .{ .no_emitter = "composed-block-gep-global-symbol" };
+            const function = context.functionPointer(address.symbol) orelse return .{ .no_emitter = "composed-block-gep-global-symbol" };
+            if (function.weak) return selector_state.defineGlobalPointerLoad(selector, result_name, function.name, .got);
+            break :function function.name;
         };
         // The legalized GEP can live in a short-lived arena. Retain the
         // module-owned symbol name when constructing the machine instruction.
