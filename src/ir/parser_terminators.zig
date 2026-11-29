@@ -61,7 +61,7 @@ pub fn parseRet(line: []const u8) !core.Terminator {
     const ty = typed.ty;
     if (ty == .void) {
         if (std.mem.trim(u8, typed.after, " \t").len != 0) return error.InvalidRet;
-        return .{ .ret = .{ .ty = ty } };
+        return .{ .ret = .{ .ty = ty, .metadata = metadata } };
     }
     var value_text = std.mem.trim(u8, typed.after, " \t");
     const ptr_addrspace = if (ty == .ptr) blk: {
@@ -71,7 +71,7 @@ pub fn parseRet(line: []const u8) !core.Terminator {
         break :blk token;
     } else null;
     const value = try parseValue(value_text);
-    return .{ .ret = .{ .ty = ty, .value = value, .ptr_addrspace = ptr_addrspace } };
+    return .{ .ret = .{ .ty = ty, .value = value, .ptr_addrspace = ptr_addrspace, .metadata = metadata } };
 }
 
 pub fn parseBr(line: []const u8) !core.Terminator {

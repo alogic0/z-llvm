@@ -170,7 +170,9 @@ pub fn tryLowerComposedCfgObserved(
         }
         for (block.instructions.items, 0..) |instruction, instruction_index| {
             composed.terminal_tail_call = terminal_tail != null and instruction_index == terminal_tail.?;
+            const begin = machine.instructions.items.len;
             const diagnostic = try lowerInstruction(&composed, instruction);
+            try machine.source_map.record(allocator, begin, machine.instructions.items.len, instruction.metadata);
             composed.terminal_tail_call = false;
             if (diagnostic) |problem| {
                 machine.instructions.items.len = start_len;
@@ -186,10 +188,12 @@ pub fn tryLowerComposedCfgObserved(
             composed.current_position += 1;
             continue;
         }
+        const begin = machine.instructions.items.len;
         if (try selector_cfg.lowerCfgTerminator(&composed, function, block_index, terminator)) |diagnostic| {
             machine.instructions.items.len = start_len;
             return unsupported(diagnostic);
         }
+        try machine.source_map.record(allocator, begin, machine.instructions.items.len, @import("../debug_locations.zig").terminatorMetadata(terminator));
         composed.current_position += 1;
     }
     if (composed.return_epilogue_label) |label| {
@@ -204,7 +208,7 @@ pub fn tryLowerComposedCfgObserved(
         try machine.instructions.append(allocator, .ret);
     }
     try selector_state.validateEflagsInstructions(&composed, machine.instructions.items[start_len..], start_len);
-    try @import("frame_compaction.zig").compact(&composed, function);
+    try compactFrame(&composed, function);
     if (start_len == 0) @import("loop_word_register.zig").promote(function, machine.instructions.items);
     return .selected;
 }
@@ -701,13 +705,16 @@ pub fn tryLowerComposedBlockObserved(
     const terminal_tail = @import("narrow_abi.zig").terminalTail(function, block);
     for (block.instructions.items, 0..) |instruction, instruction_index| {
         composed.terminal_tail_call = terminal_tail != null and instruction_index == terminal_tail.?;
+        const begin = machine.instructions.items.len;
         const diagnostic = try lowerInstruction(&composed, instruction);
+        try machine.source_map.record(allocator, begin, machine.instructions.items.len, instruction.metadata);
         composed.terminal_tail_call = false;
         if (diagnostic) |problem| return unsupported(problem);
     }
 
     const terminator = block.terminator orelse return unsupported(.{ .unsupported_control_flow = "composed-block-missing-terminator" });
     try selector_state.expireExpiredBindings(&composed);
+    const term_begin = machine.instructions.items.len;
     if (terminal_tail == null) switch (terminator) {
         .ret => |ret| {
             if (try selector_cfg.lowerReturn(&composed, ret)) |diagnostic| return unsupported(diagnostic);
@@ -715,9 +722,25 @@ pub fn tryLowerComposedBlockObserved(
         .@"unreachable" => try selector_state.emitEflagsInstruction(&composed, .ud2, .preserve),
         .br, .condbr, .@"switch", .indirectbr => return unsupported(.{ .no_emitter = "composed-block-terminator-not-owned" }),
     };
+    try machine.source_map.record(allocator, term_begin, machine.instructions.items.len, @import("../debug_locations.zig").terminatorMetadata(terminator));
     try selector_state.validateEflagsInstructions(&composed, machine.instructions.items[start_len..], start_len);
-    try @import("frame_compaction.zig").compact(&composed, function);
+    try compactFrame(&composed, function);
     return .selected;
+}
+
+fn compactFrame(selector: *ComposedBlockSelector, function: ir.Function) !void {
+    const machine = selector.machine;
+    const old_len = machine.instructions.items.len;
+    try @import("frame_compaction.zig").compact(selector, function);
+    const new_len = machine.instructions.items.len;
+    if (new_len == old_len) return;
+    // Frame compaction resizes the prologue. The body order is preserved,
+    // so the distance of every source-mapped instruction from the end is stable.
+    for (machine.source_map.rows.items) |*row| {
+        if (row.instruction_index < selector.frame_setup_begin) continue;
+        std.debug.assert(row.instruction_index >= selector.frame_setup_end);
+        row.instruction_index = new_len - (old_len - row.instruction_index);
+    }
 }
 
 fn unsupported(diagnostic: Diagnostic) SelectionResult {

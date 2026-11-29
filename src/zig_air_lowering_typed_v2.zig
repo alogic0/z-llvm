@@ -76,7 +76,7 @@ fn lowerMixCAddMayPanicChecked(
     try panic_call.args.append(allocator, .{ .ty = .ptr, .value = .{ .named = "@__anon_14658" } });
     try panic_call.args.append(allocator, .{ .ty = .{ .int = 64 }, .value = .{ .int = 12 } });
     try panic.instructions.append(allocator, .{ .result = null, .kind = .{ .call = panic_call } });
-    panic.terminator = .{ .@"unreachable" = {} };
+    panic.terminator = .{ .@"unreachable" = null };
     try function.blocks.append(allocator, panic);
 
     var ok = ir.BasicBlock.init("ok");
@@ -129,7 +129,7 @@ fn lowerMixCAddMayPanicChecked(
         var overflow_call: ir.CallInst = .{ .ret_ty = .void, .callee = "debug.FullPanic((function 'defaultPanic')).integerOverflow", .args = .empty };
         errdefer overflow_call.deinit(allocator);
         try overflow.instructions.append(allocator, .{ .result = null, .kind = .{ .call = overflow_call } });
-        overflow.terminator = .{ .@"unreachable" = {} };
+        overflow.terminator = .{ .@"unreachable" = null };
         try function.blocks.append(allocator, overflow);
 
         var ret = ir.BasicBlock.init("ret");
@@ -1081,7 +1081,7 @@ pub fn lowerTypedV2CheckedIntFromFloat(
     errdefer panic.deinit(allocator);
     const panic_call: ir.CallInst = .{ .ret_ty = .void, .callee = callee, .calling_conv = "fastcc", .args = .empty };
     try panic.instructions.append(allocator, .{ .result = null, .kind = .{ .call = panic_call } });
-    panic.terminator = .{ .@"unreachable" = {} };
+    panic.terminator = .{ .@"unreachable" = null };
     try function.blocks.append(allocator, panic);
 
     var ok = ir.BasicBlock.init("ok");

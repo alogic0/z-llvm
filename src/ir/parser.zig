@@ -205,14 +205,16 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) !core.Module {
 
         if (std.mem.startsWith(u8, line, "unreachable")) {
             const trailing = std.mem.trim(u8, line["unreachable".len..], " \t");
+            var attachment: ?[]const u8 = null;
             if (trailing.len != 0) {
                 if (!std.mem.startsWith(u8, trailing, ",")) return error.InvalidTerminator;
                 const metadata = std.mem.trim(u8, trailing[1..], " \t");
                 if (metadata.len == 0) return error.InvalidTerminator;
                 try parser_helpers.validateInstructionMetadata(metadata);
+                attachment = metadata;
             }
             if (block.terminator != null) return error.MultipleTerminators;
-            block.terminator = .{ .@"unreachable" = {} };
+            block.terminator = .{ .@"unreachable" = attachment };
             continue;
         }
 

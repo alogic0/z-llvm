@@ -972,6 +972,7 @@ pub const Terminator = union(enum) {
         ty: Type,
         value: ?Value = null,
         ptr_addrspace: ?[]const u8 = null,
+        metadata: ?[]const u8 = null,
     },
     br: struct {
         target: []const u8,
@@ -986,7 +987,7 @@ pub const Terminator = union(enum) {
     },
     @"switch": SwitchTerminator,
     indirectbr: IndirectBrTerminator,
-    @"unreachable",
+    @"unreachable": ?[]const u8,
 
     pub fn deinit(terminator: *Terminator, allocator: std.mem.Allocator) void {
         switch (terminator.*) {

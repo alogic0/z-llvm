@@ -399,6 +399,7 @@ const SelectionTransaction = struct {
         std.debug.assert(transaction.machine.owned_labels.items.len >= transaction.owned_labels_len);
 
         transaction.machine.instructions.items.len = transaction.instruction_len;
+        transaction.machine.source_map.rows.items.len = transaction.snapshot.source_map.rows.items.len;
         for (transaction.machine.owned_labels.items[transaction.owned_labels_len..]) |label| {
             transaction.allocator.free(label);
         }
@@ -425,6 +426,7 @@ const SelectionTransaction = struct {
                     !std.mem.eql(u8, name, "ret_ty") and
                     !std.mem.eql(u8, name, "instructions") and
                     !std.mem.eql(u8, name, "owned_labels") and
+                    !std.mem.eql(u8, name, "source_map") and
                     !std.mem.eql(u8, name, "codegen_path") and
                     !std.mem.eql(u8, name, "entry_xmm_defined_bits") and
                     !std.mem.eql(u8, name, "selection_owner"))

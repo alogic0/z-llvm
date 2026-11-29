@@ -842,6 +842,7 @@ pub const MachineFunction = struct {
     ret_ty: ir.Type,
     instructions: std.ArrayList(Instruction),
     owned_labels: std.ArrayList([]const u8),
+    source_map: @import("debug_locations.zig").SourceMap = .{},
     codegen_path: CodegenPath,
     selection_owner: SelectionOwner,
     entry_xmm_defined_bits: [8]u16,
@@ -861,6 +862,7 @@ pub const MachineFunction = struct {
     pub fn deinit(function: *MachineFunction, allocator: std.mem.Allocator) void {
         for (function.owned_labels.items) |label| allocator.free(label);
         function.owned_labels.deinit(allocator);
+        function.source_map.rows.deinit(allocator);
         function.instructions.deinit(allocator);
     }
 };

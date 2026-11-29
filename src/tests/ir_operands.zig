@@ -109,7 +109,7 @@ test "operand traversal: all terminators exclude block labels and include switch
         .{ .condbr = .{ .cond_ty = .{ .int = 1 }, .cond = .{ .named = "x" }, .then_target = "x", .else_target = "x" } },
         .{ .@"switch" = .{ .cond_ty = .{ .int = 32 }, .cond = .{ .named = "x" }, .default_target = "x", .cases = .{ .items = &cases, .capacity = cases.len, .pointer_stability = .{} } } },
         .{ .indirectbr = .{ .addr_ty = .ptr, .addr = .{ .named = "x" }, .targets = .{ .items = &targets, .capacity = targets.len, .pointer_stability = .{} } } },
-        .@"unreachable",
+        .{ .@"unreachable" = null },
         .{ .ret = .{ .ty = .void } },
     };
     const expected = [_][]const u8{ "%x:i32;", "", "%x:i1;", "%x:i32;7:i32;", "%x:ptr;", "", "" };

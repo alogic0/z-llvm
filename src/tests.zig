@@ -118,6 +118,7 @@ comptime {
     _ = @import("codegen/x86_64/symbol_address.zig");
     _ = @import("mc/global_data.zig");
     _ = @import("mc/elf.zig");
+    _ = @import("mc/dwarf_lines.zig");
     _ = @import("codegen/x86_64/function_alignment.zig");
     _ = @import("codegen/x86_64/function_alignment_tests.zig");
     _ = @import("codegen/x86_64/match.zig");

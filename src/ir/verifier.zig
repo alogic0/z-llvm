@@ -782,7 +782,8 @@ fn verifyMetadataGraph(module: core.Module) !void {
                 .condbr => |condbr| if (condbr.metadata) |metadata| try verifyMetadataAttachmentRefs(metadata, ids),
                 .@"switch" => |switch_term| if (switch_term.metadata) |metadata| try verifyMetadataAttachmentRefs(metadata, ids),
                 .indirectbr => |indirectbr| if (indirectbr.metadata) |metadata| try verifyMetadataAttachmentRefs(metadata, ids),
-                .ret, .@"unreachable" => {},
+                .ret => |ret| if (ret.metadata) |metadata| try verifyMetadataAttachmentRefs(metadata, ids),
+                .@"unreachable" => |attachment| if (attachment) |metadata| try verifyMetadataAttachmentRefs(metadata, ids),
             };
         }
     }
@@ -793,7 +794,7 @@ const NumberedMetadata = struct {
     body: []const u8,
 };
 
-fn parseNumberedMetadata(line: []const u8) ?NumberedMetadata {
+pub fn parseNumberedMetadata(line: []const u8) ?NumberedMetadata {
     const trimmed = std.mem.trim(u8, line, " \t");
     if (trimmed.len < 4 or trimmed[0] != '!') return null;
     var index: usize = 1;
@@ -1052,7 +1053,7 @@ fn verifyCall(lookup: ModuleLookup, ctx: VerifyContext, call: core.CallInst, blo
         return;
     }
 
-    if (lookup.findFunction(call.callee)) |function| {
+    if (lookup.findFunction(call.callee) orelse try aliasedFunction(lookup, call.callee)) |function| {
         if (!call.ret_ty.eql(function.ret_ty)) return error.CallSignatureMismatch;
         if (!callingConventionsMatch(call.calling_conv, function.calling_conv)) return error.CallSignatureMismatch;
         if (if (function.is_varargs) call.args.items.len < function.params.items.len else call.args.items.len != function.params.items.len) {
@@ -1070,6 +1071,45 @@ fn verifyCall(lookup: ModuleLookup, ctx: VerifyContext, call: core.CallInst, blo
     }
 
     return error.UnknownFunction;
+}
+
+// Check against the definition, while leaving the call's relocation bound
+// to the alias. A separately linked strong definition may override it.
+fn aliasedFunction(lookup: ModuleLookup, name: []const u8) !?core.Function {
+    var target_name = name;
+    const function = for (0..lookup.module.aliases.items.len) |_| {
+        const alias = findAlias(lookup, target_name) orelse return null;
+        target_name = alias.target;
+        if (lookup.findFunction(target_name)) |f| break f;
+    } else return null;
+    // The first walk bounds cycles. Check each intermediate alias's type
+    // against the same function, irrespective of type spelling whitespace.
+    target_name = name;
+    while (findAlias(lookup, target_name)) |alias| {
+        const types = @import("parser_types_values.zig");
+        const ret = types.parseLeadingType(alias.aliased_ty) catch return error.CallSignatureMismatch;
+        if (!ret.ty.eql(function.ret_ty)) return error.CallSignatureMismatch;
+        const params = std.mem.trim(u8, ret.after, " \t");
+        if (params.len < 2 or params[0] != '(' or params[params.len - 1] != ')') return error.CallSignatureMismatch;
+        var args = std.mem.trim(u8, params[1 .. params.len - 1], " \t");
+        for (function.params.items, 0..) |p, i| {
+            const comma = @import("parser_syntax.zig").findTopLevelComma(args);
+            if ((comma != null) != (i + 1 < function.params.items.len or function.is_varargs))
+                return error.CallSignatureMismatch;
+            const item = std.mem.trim(u8, args[0 .. comma orelse args.len], " \t");
+            const arg = types.parseType(item) catch return error.CallSignatureMismatch;
+            if (!arg.eql(p.ty)) return error.CallSignatureMismatch;
+            args = if (comma) |idx| std.mem.trim(u8, args[idx + 1 ..], " \t") else "";
+        }
+        if (!std.mem.eql(u8, args, if (function.is_varargs) "..." else "")) return error.CallSignatureMismatch;
+        target_name = alias.target;
+    }
+    return function;
+}
+
+fn findAlias(lookup: ModuleLookup, name: []const u8) ?core.GlobalAlias {
+    for (lookup.module.aliases.items) |a| if (identifiers.eql(a.name, name)) return a;
+    return null;
 }
 
 fn verifyCallOperandBundle(operand_bundle: ?[]const u8) !void {

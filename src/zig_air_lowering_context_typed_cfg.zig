@@ -25,7 +25,7 @@ pub fn lowerTypedCfgInstruction(self: anytype, instruction: air_export.TypedInst
             try self.lowerTypedCondBrReturn(instruction);
         },
         .ret => try self.lowerTypedReturn(instruction),
-        .unreach => self.block.terminator = .{ .@"unreachable" = {} },
+        .unreach => self.block.terminator = .{ .@"unreachable" = null },
         .none => return air_model.LowerError.UnsupportedAir,
     }
 }
@@ -361,7 +361,7 @@ pub fn lowerTypedSwitchValueBlock(
     }
     if (!has_else_arm) {
         var default_block = ir.BasicBlock.init(default_label);
-        default_block.terminator = .{ .@"unreachable" = {} };
+        default_block.terminator = .{ .@"unreachable" = null };
         try self.function.blocks.append(self.allocator, default_block);
     }
 
@@ -511,7 +511,7 @@ pub fn lowerTypedCondBodiesReturn(
     try self.lowerTypedBodyToTerminalBlock(else_label, else_body);
 
     self.block.* = ir.BasicBlock.init(try ownPrint(self.module, "cond{}_after_unreachable", .{instruction_index}));
-    self.block.terminator = .{ .@"unreachable" = {} };
+    self.block.terminator = .{ .@"unreachable" = null };
 }
 
 pub fn lowerTypedBodyToTerminalBlock(
@@ -647,7 +647,7 @@ pub fn lowerTypedVoidGuard(
         try self.lowerTypedInstruction(child);
     }
     var panic_block = self.block.*;
-    panic_block.terminator = .{ .@"unreachable" = {} };
+    panic_block.terminator = .{ .@"unreachable" = null };
     self.block.* = ir.BasicBlock.init(cont_label);
     try self.function.blocks.append(self.allocator, panic_block);
 }

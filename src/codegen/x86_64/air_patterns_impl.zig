@@ -269,11 +269,15 @@ pub fn lowerFunctionWithOptions(
     machine.symbol_alignment = try @import("function_alignment.zig").fromAttributes(function.attrs);
     machine.entry_xmm_defined_bits = sysv_abi.entryXmmDefinedBits(function);
     errdefer machine.deinit(allocator);
+    if (options.module_context) |ctx| if (ctx.debug_metadata != null) {
+        machine.source_map.subprogram = try @import("debug_locations.zig").attachmentId(source.attrs) orelse
+            return error.MissingDebugSubprogram;
+    };
 
     if (try @import("linux_runtime_asm.zig").lowerNaked(allocator, &machine, function, options.module_context))
         return try finishStructuralFallback(&machine);
 
-    if (try @import("scalar_compare_wrappers.zig").lower(allocator, &machine, function))
+    if (machine.source_map.subprogram == null and try @import("scalar_compare_wrappers.zig").lower(allocator, &machine, function))
         return try finishStructuralFallback(&machine);
 
     if (options.generic_cfg_selector) {

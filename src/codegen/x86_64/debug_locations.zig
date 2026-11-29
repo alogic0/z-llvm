@@ -34,3 +34,46 @@ pub fn executableView(arena: std.mem.Allocator, source: ir.Function) !ir.Functio
     }
     return function;
 }
+
+/// Scan an attachment list or function attributes, ignoring quoted strings.
+pub fn attachmentId(attributes: ?[]const u8) !?u32 {
+    const text = attributes orelse return null;
+    const Cursor = @import("../../analysis/reference_syntax.zig").Cursor;
+    var cursor: Cursor = .{ .text = text };
+    while (cursor.peek()) |byte| {
+        if (byte == '"') {
+            _ = cursor.byteString() orelse return error.InvalidDebugMetadata;
+            continue;
+        }
+        if (!cursor.take('!')) {
+            cursor.index += 1;
+            continue;
+        }
+        if (!cursor.keyword("dbg")) continue;
+        if (!cursor.take('!')) return error.InvalidDebugMetadata;
+        return cursor.number(u32) orelse error.InvalidDebugMetadata;
+    }
+    return null;
+}
+
+pub fn terminatorMetadata(term: ir.Terminator) ?[]const u8 {
+    return switch (term) {
+        inline .ret, .br, .condbr, .@"switch", .indirectbr => |v| v.metadata,
+        .@"unreachable" => |metadata| metadata,
+    };
+}
+
+pub const SourceMap = struct {
+    subprogram: ?u32 = null,
+    rows: std.ArrayList(Row) = .empty,
+    pub const Row = struct { instruction_index: usize, location: ?u32 };
+
+    pub fn record(self: *SourceMap, allocator: std.mem.Allocator, begin: usize, end: usize, attributes: ?[]const u8) !void {
+        if (self.subprogram == null or begin == end) return;
+        const id = try attachmentId(attributes);
+        if (self.rows.getLastOrNull()) |last| {
+            if (last.location == id) return;
+        }
+        try self.rows.append(allocator, .{ .instruction_index = begin, .location = id });
+    }
+};

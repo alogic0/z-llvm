@@ -56,7 +56,9 @@ pub fn normalizeProfiled(allocator: std.mem.Allocator, source: ir.Function, cont
     {
         const activity = profiling.activity(profile, "recognize-legacy-envelope");
         defer activity.end();
-        if (!@import("incoming_byval80.zig").hasParameters(function)) {
+        // Whole-function reducers select code without per-instruction source positions.
+        const require_locations = if (context) |ctx| ctx.debug_metadata != null else false;
+        if (!require_locations and !@import("incoming_byval80.zig").hasParameters(function)) {
             if (legacy.recognize(function)) |form| return .{ .ir_function = function, .whole_function = form };
         }
     }

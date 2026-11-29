@@ -6,6 +6,7 @@ const constant_table = @import("../codegen/x86_64/constant_table.zig");
 const global_data = @import("global_data.zig");
 const symbol_address = @import("../codegen/x86_64/symbol_address.zig");
 const symbol_names = @import("symbol_names.zig");
+const dwarf_lines = @import("dwarf_lines.zig");
 
 const Section = struct {
     name_offset: u32,
@@ -139,6 +140,13 @@ fn buildObjectWithOptionalModuleContext(
     const function_offsets = try allocator.alloc(u64, functions.len);
     defer allocator.free(function_offsets);
     var text_alignment: u32 = 16;
+    const debug_metadata = if (module_context) |ctx| ctx.debug_metadata else null;
+    if (debug_metadata != null) {
+        // Local section symbols, in dwarf_lines.SectionSymbol order. Appending
+        // them first preserves their ELF indices during stable local ordering.
+        try symbols.appendNTimes(allocator, .{ .name = "", .value = 0, .size = 0, .info = 3, .section_index = 0 }, 3);
+        symbols.items[0].section_index = 1;
+    }
 
     for (functions, 0..) |function, function_index| {
         try @import("../codegen/x86_64/function_alignment.zig").validate(function.symbol_alignment);
@@ -220,6 +228,10 @@ fn buildObjectWithOptionalModuleContext(
     const symbol_name_offsets = try allocator.alloc(u32, symbols.items.len);
     defer allocator.free(symbol_name_offsets);
     for (symbols.items, 0..) |symbol, index| {
+        if (symbol.info == 3) {
+            symbol_name_offsets[index] = 0;
+            continue;
+        }
         symbol_name_offsets[index] = @intCast(strtab.items.len);
         try symbol_names.append(allocator, &strtab, symbol.name);
         try strtab.append(allocator, 0);
@@ -238,6 +250,31 @@ fn buildObjectWithOptionalModuleContext(
     const rela_data_name = if (data_relocations.items.len != 0) try appendString(&shstrtab, allocator, ".rela.data") else 0;
     const rodata_name = if (rodata.items.len != 0) try appendString(&shstrtab, allocator, ".rodata") else 0;
     const rela_rodata_name = if (rodata_relocations.items.len != 0) try appendString(&shstrtab, allocator, ".rela.rodata") else 0;
+    const ordinary_count: u16 = 8 + @as(u16, @intFromBool(rodata.items.len != 0)) + @as(u16, @intFromBool(data_relocations.items.len != 0)) + @as(u16, @intFromBool(rodata_relocations.items.len != 0));
+    var debug_arena = std.heap.ArenaAllocator.init(allocator);
+    defer debug_arena.deinit();
+    var debug_sections: [5]Section = undefined;
+    var debug_bytes: [5][]const u8 = undefined;
+    if (debug_metadata) |records| {
+        const dwarf = try dwarf_lines.build(debug_arena.allocator(), records, functions, function_offsets, text.items.len);
+        debug_bytes = .{ dwarf.abbrev, dwarf.info, dwarf.line, dwarf.rela_info, dwarf.rela_line };
+        symbols.items[1].section_index = ordinary_count;
+        symbols.items[2].section_index = ordinary_count + 2;
+        for (&debug_sections, [_][]const u8{ ".debug_abbrev", ".debug_info", ".debug_line", ".rela.debug_info", ".rela.debug_line" }, debug_bytes, 0..) |*s, name, bytes, i| {
+            const rela = i >= 3;
+            s.* = .{
+                .name_offset = try appendString(&shstrtab, allocator, name),
+                .kind = if (rela) 4 else 1,
+                .flags = 0,
+                .offset = 0,
+                .size = bytes.len,
+                .link = if (rela) 5 else 0,
+                .info = if (rela) ordinary_count + @as(u16, @intCast(i - 2)) else 0,
+                .addralign = if (rela) 8 else 1,
+                .entsize = if (rela) 24 else 0,
+            };
+        }
+    }
 
     const ehdr_size: u64 = 64;
     var cursor = alignForward(ehdr_size, text_alignment);
@@ -278,16 +315,29 @@ fn buildObjectWithOptionalModuleContext(
 
     const shstrtab_offset = cursor;
     cursor += shstrtab.items.len;
+    if (debug_metadata != null) {
+        for (&debug_sections) |*section| {
+            cursor = alignForward(cursor, section.addralign);
+            section.offset = cursor;
+            cursor += section.size;
+        }
+    }
     cursor = alignForward(cursor, 8);
     const shoff = cursor;
 
-    const section_count: u16 = 8 + @as(u16, @intFromBool(rodata.items.len != 0)) + @as(u16, @intFromBool(data_relocations.items.len != 0)) + @as(u16, @intFromBool(rodata_relocations.items.len != 0));
+    const section_count = if (debug_metadata != null) ordinary_count + 5 else ordinary_count;
     const total_size = shoff + section_count * 64;
     var object = try allocator.alloc(u8, total_size);
     errdefer allocator.free(object);
     @memset(object, 0);
 
     writeElfHeader(object[0..64], shoff, section_count, 7);
+    if (debug_metadata != null) {
+        for (debug_sections, debug_bytes, ordinary_count..) |section, bytes, index| {
+            @memcpy(object[section.offset..][0..bytes.len], bytes);
+            writeSectionHeader(object[shoff + index * 64 ..][0..64], section);
+        }
+    }
     @memcpy(object[text_offset..][0..text.items.len], text.items);
     @memcpy(object[data_offset..][0..data.items.len], data.items);
     @memcpy(object[tdata_offset..][0..tdata.items.len], tdata.items);
@@ -650,7 +700,9 @@ fn orderLocalSymbols(allocator: std.mem.Allocator, symbols: *std.ArrayList(Symbo
         }
     }
     @memcpy(symbols.items, ordered);
-    for (symbols.items, 0..) |symbol, index| try indices.put(symbol.name, @intCast(index + 1));
+    for (symbols.items, 0..) |symbol, index| {
+        if (symbol.info != 3) try indices.put(symbol.name, @intCast(index + 1));
+    }
     return count + 1;
 }
 

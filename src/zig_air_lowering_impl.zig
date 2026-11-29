@@ -1240,7 +1240,7 @@ fn lowerFunction(
         } else if (air_capabilities.isReturnOpcode(instruction.opcode)) {
             try context.lowerReturn(instruction);
         } else if (air_capabilities.isUnreachOpcode(instruction.opcode)) {
-            block.terminator = .{ .@"unreachable" = {} };
+            block.terminator = .{ .@"unreachable" = null };
         } else if (air_capabilities.isBlockOpcode(instruction.opcode) or
             air_capabilities.isCondBrOpcode(instruction.opcode) or
             air_capabilities.isBrOpcode(instruction.opcode))

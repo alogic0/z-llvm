@@ -308,7 +308,7 @@ fn lowerBlock(allocator: std.mem.Allocator, spec: Block) !ir.BasicBlock {
             .then_target = condbr.then_target,
             .else_target = condbr.else_target,
         } },
-        .@"unreachable" => .{ .@"unreachable" = {} },
+        .@"unreachable" => .{ .@"unreachable" = null },
     };
 
     return block;

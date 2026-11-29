@@ -398,6 +398,7 @@ pub fn printWithOptions(module: core.Module, writer: anytype, options: Options) 
                         try writer.writeByte(' ');
                         try names.value(value).format(writer);
                     }
+                    if (ret.metadata) |metadata| try writer.print(", {s}", .{names.text(metadata)});
                     try writer.writeByte('\n');
                 },
                 .br => |br| {
@@ -445,7 +446,10 @@ pub fn printWithOptions(module: core.Module, writer: anytype, options: Options) 
                     if (indirectbr.metadata) |metadata| try writer.print(", {s}", .{names.text(metadata)});
                     try writer.writeByte('\n');
                 },
-                .@"unreachable" => try writer.writeAll("  unreachable\n"),
+                .@"unreachable" => |metadata| {
+                    try writer.writeAll("  unreachable");
+                    try printInstructionMetadata(names.optionalText(metadata), writer);
+                },
             };
         }
 

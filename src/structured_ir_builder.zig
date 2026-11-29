@@ -213,7 +213,7 @@ pub const Block = struct {
 
     pub fn emitUnreachable(self: *Block) !void {
         try self.writer.writeAll("  unreachable\n");
-        if (active_direct) |direct| try direct.setTerminator(.@"unreachable");
+        if (active_direct) |direct| try direct.setTerminator(.{ .@"unreachable" = null });
     }
 
     pub fn phi2(self: *Block, result: []const u8, ty: Type, first_value: Value, first_block: []const u8, second_value: Value, second_block: []const u8) !Value {
