@@ -23,6 +23,16 @@ pub fn returnDepth(ty: ir.Type) u4 {
     return if (ty == .x86_fp80) 1 else if (isPair(ty)) 2 else 0;
 }
 
+fn cConvention(cc: ?[]const u8) bool {
+    return cc == null or std.mem.eql(u8, cc.?, "ccc");
+}
+
+fn ordinaryReturn(attrs: ?[]const u8) bool {
+    var tokens = std.mem.tokenizeAny(u8, attrs orelse return true, " \t");
+    while (tokens.next()) |token| if (!std.mem.eql(u8, token, "dso_local") and !std.mem.eql(u8, token, "noundef")) return false;
+    return true;
+}
+
 const Lanes = [2]ir.Value;
 const Source = union(enum) { lanes: Lanes, insert: ir.InsertValueInst };
 
@@ -41,6 +51,18 @@ const Split = struct {
 
     fn fresh(s: *Split) !ir.Value {
         return .{ .named = try forms.temporary(s.a, s.fun, &s.names) };
+    }
+
+    fn imaginaryAddress(s: *Split, b: *ir.BasicBlock, ptr: ir.Value) !ir.Value {
+        var indices: std.ArrayList(ir.GepIndex) = .empty;
+        try indices.append(s.a, .{ .ty = .{ .int = 64 }, .value = .{ .int = 16 } });
+        const address = try s.fresh();
+        try b.instructions.append(s.a, .{ .result = address.named, .kind = .{ .gep = .{
+            .source_ty = .{ .int = 8 },
+            .ptr = ptr,
+            .indices = indices,
+        } } });
+        return address;
     }
 
     fn lane(s: *const Split, value: ir.Value, which: u1) !ir.Value {
@@ -93,14 +115,14 @@ const Split = struct {
             const name = inst.result orelse continue;
             const src: Source = switch (inst.kind) {
                 .insertvalue => |v| if (v.value_ty == .x86_fp80) .{ .insert = v } else return error.UnsupportedComplexX87,
-                .call, .phi, .select, .freeze => .{ .lanes = .{ try s.fresh(), try s.fresh() } },
+                .call, .load, .phi, .select, .freeze => .{ .lanes = .{ try s.fresh(), try s.fresh() } },
                 else => return error.UnsupportedComplexX87,
             };
             try s.sources.put(s.a, name, src);
         };
         var f = s.fun;
         if (isPair(f.ret_ty)) {
-            if (!@import("composed_helpers.zig").isDefaultOrFastcc(f.calling_conv)) return error.UnsupportedComplexX87;
+            if (!cConvention(f.calling_conv) or !ordinaryReturn(f.ret_attrs)) return error.UnsupportedComplexX87;
             f.ret_ty = .void;
             f.ret_attrs = null;
         }
@@ -111,6 +133,31 @@ const Split = struct {
             for (original) |inst| {
                 if (inst.removed) continue;
                 switch (inst.kind) {
+                    .load => |load| if (isPair(load.ty)) {
+                        if (load.attrs.isBarrier() or load.attrs.syncscope != null or load.ty_addrspace != null or load.ptr_addrspace != null) return error.UnsupportedComplexX87;
+                        const ptrs = [_]ir.Value{ load.ptr, try s.imaginaryAddress(b, load.ptr) };
+                        for (ptrs, s.sources.get(inst.result.?).?.lanes) |ptr, lane_value| {
+                            var lane_load = load;
+                            lane_load.ty = .x86_fp80;
+                            lane_load.ptr = ptr;
+                            if (lane_load.attrs.@"align") |alignment| lane_load.attrs.@"align" = @min(alignment, 16);
+                            try b.instructions.append(s.a, .{ .result = lane_value.named, .kind = .{ .load = lane_load } });
+                        }
+                        continue;
+                    },
+                    .store => |store| if (isPair(store.ty)) {
+                        if (store.attrs.isBarrier() or store.attrs.syncscope != null or store.ty_addrspace != null or store.ptr_addrspace != null) return error.UnsupportedComplexX87;
+                        const ptrs = [_]ir.Value{ store.ptr, try s.imaginaryAddress(b, store.ptr) };
+                        for (ptrs, 0..) |ptr, i| {
+                            var lane_store = store;
+                            lane_store.ty = .x86_fp80;
+                            lane_store.ptr = ptr;
+                            lane_store.value = try s.lane(store.value, @intCast(i));
+                            if (lane_store.attrs.@"align") |alignment| lane_store.attrs.@"align" = @min(alignment, 16);
+                            try b.instructions.append(s.a, .{ .result = null, .kind = .{ .store = lane_store } });
+                        }
+                        continue;
+                    },
                     .extractvalue => |v| if (isPair(v.aggregate_ty)) {
                         if (v.result_ty != .x86_fp80) return error.UnsupportedComplexX87;
                         try b.instructions.append(s.a, .{ .result = inst.result, .metadata = inst.metadata, .kind = .{ .freeze = .{ .ty = .x86_fp80, .value = try s.lane(v.aggregate, try index(v.indices)) } } });
@@ -118,11 +165,13 @@ const Split = struct {
                     },
                     .insertvalue => |v| if (isPair(v.aggregate_ty)) continue,
                     .call => |call| if (isPair(call.ret_ty)) {
-                        if (call.tail_kind != null or call.callee_function_ty != null or call.operand_bundle != null or call.inline_asm != null or !@import("composed_helpers.zig").isDefaultOrFastcc(call.calling_conv)) return error.UnsupportedComplexX87;
+                        if (!cConvention(call.calling_conv) or !ordinaryReturn(call.ret_attrs) or call.operand_bundle != null or call.inline_asm != null or call.callee_function_ty != null) return error.UnsupportedComplexX87;
+                        if (call.tail_kind) |tail| if (!std.mem.eql(u8, tail, "tail") and !std.mem.eql(u8, tail, "notail")) return error.UnsupportedComplexX87;
                         var copy = inst;
                         copy.result = null;
                         copy.kind.call.ret_ty = .void;
                         copy.kind.call.ret_attrs = null;
+                        copy.kind.call.tail_kind = null;
                         copy.kind.call.complex_x87_action = .call_pair;
                         try b.instructions.append(s.a, copy);
                         const lanes: Lanes = if (inst.result) |name| s.sources.get(name).?.lanes else .{ try s.fresh(), try s.fresh() };

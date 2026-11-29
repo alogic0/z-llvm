@@ -293,7 +293,7 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                 },
                 .call => |call| if (touches(inst)) {
                     const native_sqrt = ir.identifiers.eql(call.callee, "llvm.sqrt.f80");
-                    if (native_sqrt) try candidate.begin(&block, block_index, instruction_index);
+                    if (native_sqrt or call.complex_x87_action == .push) try candidate.begin(&block, block_index, instruction_index);
                     const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial };
                     copy.kind.call.args = try call.args.clone(allocator);
                     for (copy.kind.call.args.items) |*arg| if (arg.ty == .x86_fp80) {
