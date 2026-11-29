@@ -70,9 +70,10 @@ fn decode(call: ir.CallInst) !Form {
             .fcmp, .fcmps => (scalar(src) or src == .x86_fp80) and call.ret_ty.eql(.{ .int = 1 }),
             .fpext => (src == .float and call.ret_ty == .double) or (scalar(src) and call.ret_ty == .x86_fp80),
             .fptrunc => (src == .double and call.ret_ty == .float) or (src == .x86_fp80 and scalar(call.ret_ty)),
-            .sitofp => (integer(src) and scalar(call.ret_ty)) or (src.eql(.{ .int = 32 }) and call.ret_ty == .x86_fp80),
+            .sitofp => integer(src) and (scalar(call.ret_ty) or call.ret_ty == .x86_fp80),
             .uitofp => integer(src) and scalar(call.ret_ty),
-            .fptosi, .fptoui => scalar(src) and integer(call.ret_ty),
+            .fptosi => (scalar(src) or src == .x86_fp80) and integer(call.ret_ty),
+            .fptoui => scalar(src) and integer(call.ret_ty),
         };
         if (valid) {
             const name = if (arithmetic or compare)
@@ -119,10 +120,11 @@ pub fn extendedOperation(call: ir.CallInst) !?@FieldType(ir.Instruction, "kind")
     return switch (form.op) {
         .fadd, .fsub, .fmul, .fdiv => .{ .binary = .{ .ty = .x86_fp80, .op = binaryOp(form.op), .lhs = operand.value, .rhs = call.args.items[1].value, .abi_x87_operands = .constrained } },
         .fcmp, .fcmps => .{ .fcmp = .{ .operand_ty = .x86_fp80, .predicate = form.predicate.?, .lhs = operand.value, .rhs = call.args.items[1].value, .abi_x87_comparison = if (form.op == .fcmp) .quiet else .signaling } },
-        .fpext, .fptrunc, .sitofp => .{ .cast = .{ .op = switch (form.op) {
+        .fpext, .fptrunc, .sitofp, .fptosi => .{ .cast = .{ .op = switch (form.op) {
             .fpext => .fpext,
             .fptrunc => .fptrunc,
             .sitofp => .sitofp,
+            .fptosi => .fptosi,
             else => unreachable,
         }, .value = operand.value, .from_ty = operand.ty, .to_ty = call.ret_ty, .abi_x87_conversion = true } },
         else => unreachable,

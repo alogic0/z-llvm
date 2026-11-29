@@ -68,6 +68,16 @@ fn supportedReturnPrefix(attrs: ?[]const u8) bool {
     return true;
 }
 
+fn signedConversion(c: ir.CastInst) bool {
+    const ty = if (c.op == .sitofp and c.to_ty == .x86_fp80)
+        c.from_ty
+    else if (c.op == .fptosi and c.from_ty == .x86_fp80)
+        c.to_ty
+    else
+        return false;
+    return ty.eql(.{ .int = 32 }) or ty.eql(.{ .int = 64 });
+}
+
 fn callForm(call: ir.CallInst) !bool {
     if (constrained_fp.isIntrinsic(call.callee)) {
         _ = (try constrained_fp.extendedOperation(call)) orelse return false;
@@ -168,7 +178,7 @@ fn eligible(function: ir.Function, context: ?*const machine.ReadOnlyModuleContex
                 found = true;
             },
             .cast => |c| if (c.from_ty == .x86_fp80 or c.to_ty == .x86_fp80) {
-                if (c.op != .bitcast or !(c.from_ty.eql(carrier) or c.to_ty.eql(carrier))) return false;
+                if (!signedConversion(c) and (c.op != .bitcast or !(c.from_ty.eql(carrier) or c.to_ty.eql(carrier)))) return false;
                 if (c.from_ty == .x86_fp80) _ = value(c.value) catch return false;
                 found = true;
             },
@@ -288,7 +298,8 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                     changed = true;
                 },
                 .cast => |c| if (c.from_ty == .x86_fp80 or c.to_ty == .x86_fp80) {
-                    if (c.abi_x87_conversion) {
+                    if (c.abi_x87_conversion or signedConversion(c)) {
+                        copy.kind.cast.abi_x87_conversion = true;
                         try candidate.begin(&block, block_index, instruction_index);
                         const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial };
                         if (c.from_ty == .x86_fp80) {

@@ -45,8 +45,13 @@ pub fn castValue(selector: *Selector, name: []const u8, cast: ir.CastInst) !?Dia
     if (cast.op == .fpext or cast.op == .sitofp) {
         const output = state.allocatePairSpillSlots(selector, name) orelse return .{ .no_spill_envelope = "extended80-conversion-output" };
         if (cast.op == .sitofp) {
-            try state.emitValueIntoEax(selector, cast.value);
-            try state.emitEflagsInstruction(selector, .x87_load_eax_i32, .preserve);
+            if (cast.from_ty.eql(.{ .int = 64 })) {
+                try state.emitValueIntoRax(selector, cast.value);
+                try state.emitEflagsInstruction(selector, .x87_load_rax_i64, .preserve);
+            } else {
+                try state.emitValueIntoEax(selector, cast.value);
+                try state.emitEflagsInstruction(selector, .x87_load_eax_i32, .preserve);
+            }
         } else {
             if (try fp.materializeFpValue(selector, cast.value, .xmm0, if (cast.from_ty == .double) 64 else 32)) |diagnostic| return diagnostic;
             try state.emitEflagsInstruction(selector, .{ .x87_load_xmm0 = if (cast.from_ty == .double) .double else .single }, .preserve);
@@ -58,6 +63,13 @@ pub fn castValue(selector: *Selector, name: []const u8, cast: ir.CastInst) !?Dia
         const input = try state.ensurePairSpill(selector, cast.value);
         try state.clobberAccumulator(selector);
         try state.clobberArgReg(selector, .rdx);
+        if (cast.op == .fptosi) {
+            try x87.loadPair(selector, input);
+            const wide = cast.to_ty.eql(.{ .int = 64 });
+            try state.emitEflagsInstruction(selector, .{ .x87_truncate_integer = if (wide) .qword else .dword }, .clobber);
+            try state.bindResultLoc(selector, name, if (wide) .rax else .eax);
+            return null;
+        }
         try state.clobberXmmReg(selector, .xmm0);
         try x87.loadPair(selector, input);
         try state.emitEflagsInstruction(selector, .{ .x87_store_xmm0 = if (cast.to_ty == .double) .double else .single }, .preserve);

@@ -1,4 +1,9 @@
 const std = @import("std");
+
+// Baseline SSE2 machines need FISTP with temporary truncation rounding.
+// FISTTP is SSE3. Leave the caller's x87 control word and stack unchanged.
+const truncate_x87_prefix = [_]u8{ 0x6a, 0, 0x6a, 0, 0x9b, 0xd9, 0x7c, 0x24, 8, 0x0f, 0xb7, 0x44, 0x24, 8, 0x0d, 0, 0x0c, 0, 0, 0x66, 0x89, 0x44, 0x24, 10, 0xd9, 0x6c, 0x24, 10 };
+const truncate_x87_suffix = [_]u8{ 0xd9, 0x6c, 0x24, 8, 0x58, 0x48, 0x8d, 0x64, 0x24, 8 };
 const ir = @import("../ir.zig");
 const x86_64 = @import("../codegen/x86_64.zig");
 const selector_bytes = @import("../codegen/x86_64/selector_bytes.zig");
@@ -1645,6 +1650,12 @@ pub fn encodeFunction(allocator: std.mem.Allocator, function: x86_64.MachineFunc
             .x87_st0_i80_rax_rdx => try bytes.appendSlice(allocator, &.{ 0x6a, 0, 0x6a, 0, 0xdb, 0x3c, 0x24, 0x58, 0x5a }),
             .x87_store_tbyte_rcx => try bytes.appendSlice(allocator, &.{ 0xdb, 0x39 }),
             .x87_load_eax_i32 => try bytes.appendSlice(allocator, &.{ 0x50, 0xdb, 0x04, 0x24, 0x48, 0x8d, 0x64, 0x24, 0x08 }),
+            .x87_load_rax_i64 => try bytes.appendSlice(allocator, &.{ 0x50, 0xdf, 0x2c, 0x24, 0x48, 0x8d, 0x64, 0x24, 8 }),
+            .x87_truncate_integer => |width| {
+                try bytes.appendSlice(allocator, &truncate_x87_prefix);
+                try bytes.appendSlice(allocator, if (width == .qword) &.{ 0xdf, 0x3c, 0x24 } else &.{ 0xdb, 0x1c, 0x24 });
+                try bytes.appendSlice(allocator, &truncate_x87_suffix);
+            },
             .x87_compare_pop2 => |mode| try bytes.appendSlice(allocator, &.{ 0xdf, if (mode == .signaling) @as(u8, 0xf1) else 0xe9, 0xdd, 0xd8 }),
             .x87_load_xmm0 => |width| try bytes.appendSlice(allocator, &.{ 0x6a, 0, if (width == .single) @as(u8, 0xf3) else 0xf2, 0x0f, 0x11, 0x04, 0x24, if (width == .single) @as(u8, 0xd9) else 0xdd, 0x04, 0x24, 0x48, 0x8d, 0x64, 0x24, 0x08 }),
             .x87_store_xmm0 => |width| try bytes.appendSlice(allocator, &.{ 0x6a, 0, if (width == .single) @as(u8, 0xd9) else 0xdd, 0x1c, 0x24, if (width == .single) @as(u8, 0xf3) else 0xf2, 0x0f, 0x10, 0x04, 0x24, 0x48, 0x8d, 0x64, 0x24, 0x08 }),
@@ -2321,7 +2332,8 @@ pub fn instructionSize(instruction: x86_64.Instruction) u32 {
         .fneg_x86_fp80_stack8_st0 => 6,
         .i80_rax_rdx_st0, .x87_st0_i80_rax_rdx => 9,
         .x87_store_tbyte_rcx => 2,
-        .x87_load_eax_i32 => 9,
+        .x87_load_eax_i32, .x87_load_rax_i64 => 9,
+        .x87_truncate_integer => truncate_x87_prefix.len + 3 + truncate_x87_suffix.len,
         .x87_compare_pop2 => 4,
         .x87_load_xmm0, .x87_store_xmm0 => 15,
         .x87_binary_pop, .x87_sqrt_st0 => 2,
