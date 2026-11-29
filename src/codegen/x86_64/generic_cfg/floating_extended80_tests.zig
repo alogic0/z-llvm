@@ -506,7 +506,7 @@ test "extended80 payload views preserve sources and reject unsupported effects a
     try std.testing.expectEqual(ir.Type.x86_fp80, source.blocks.items[0].instructions.items[2].kind.select.ty);
     try std.testing.expectEqual(ir.Type.x86_fp80, source.blocks.items[3].instructions.items[0].kind.phi.ty);
     for ([_][]const u8{
-        "define void @boundary(ptr %p) {\nentry:\n %x = load volatile x86_fp80, ptr %p\n store x86_fp80 %x, ptr %p\n ret void\n}\n",
+        "define void @boundary(ptr addrspace(1) %p, ptr %out) {\nentry:\n %x = load volatile x86_fp80, ptr addrspace(1) %p\n store x86_fp80 %x, ptr %out\n ret void\n}\n",
         "define void @boundary(ptr %p) {\nentry:\n %x = load x86_fp80, ptr %p\n %r = frem x86_fp80 %x, %x\n store x86_fp80 %r, ptr %p\n ret void\n}\n",
         "define void @boundary(ptr %p, ptr %callee) {\nentry:\n %x = load x86_fp80, ptr %p\n %r = call x86_fp80 %callee(x86_fp80 %x)\n store x86_fp80 %r, ptr %p\n ret void\n}\n",
         "declare x86_fp80 @callee(x86_fp80)\ndefine x86_fp80 @boundary(x86_fp80 %x) {\nentry:\n %r = musttail call x86_fp80 @callee(x86_fp80 %x)\n ret x86_fp80 %r\n}\n",
@@ -542,4 +542,36 @@ test "COMPLEX_X87 calls and returns require two architectural stack entries" {
     try verifier.verify(out);
     out.instructions.items[2] = .ret;
     try std.testing.expectError(error.ReturnRegisterUndefined, verifier.verify(out));
+}
+
+test "volatile extended80 load reads one unaligned ten-byte payload" {
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\target datalayout = "e-i128:128-f80:128"
+        \\define x86_fp80 @read(ptr %input) {
+        \\entry:
+        \\ %x = load volatile x86_fp80, ptr %input, align 1
+        \\ ret x86_fp80 %x
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    const context: machine.ReadOnlyModuleContext = .{
+        .globals = module.globals.items,
+        .named_types = module.named_types.items,
+        .target_datalayout = module.target_datalayout,
+    };
+    var output = machine.MachineFunction.init("read", .x86_fp80);
+    defer output.deinit(std.testing.allocator);
+    const selected = try selector.tryLowerWithContext(std.testing.allocator, &output, module.functions.items[0], &context);
+    try std.testing.expectEqual(selector.SelectionResult.selected, selected);
+    try verify.verifyFunction(output);
+
+    var loads: usize = 0;
+    for (output.instructions.items) |instruction| {
+        if (instruction == .x87_load_tbyte_rcx) loads += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), loads);
+    const bytes = try encoding.encodeFunction(std.testing.allocator, output);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, &.{ 0xdb, 0x29 }));
 }

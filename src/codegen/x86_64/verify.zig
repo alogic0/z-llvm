@@ -347,6 +347,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
         .x87_st0_i80_rax_rdx,
         .x87_binary_pop,
         .x87_compare_pop2,
+        .x87_load_tbyte_rcx,
         .x87_store_tbyte_rcx,
         .x87_load_eax_i32,
         .x87_load_rax_i64,
@@ -531,7 +532,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
         switch (instruction) {
             .i80_rax_rdx_st0 => {},
             .x87_st0_i80_rax_rdx, .x87_truncate_integer => eax_defined = true,
-            .x87_binary_pop, .x87_sqrt_st0, .x87_compare_pop2, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_rax_i64, .x87_load_xmm0, .x87_store_xmm0 => {},
+            .x87_binary_pop, .x87_sqrt_st0, .x87_compare_pop2, .x87_load_tbyte_rcx, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_rax_i64, .x87_load_xmm0, .x87_store_xmm0 => {},
             .pause, .hlt, .lock_or_zero_rsp => {},
             .vla_save_rax, .vla_allocate_rax => {
                 if (rsp_mod16 != 0) return error.UnalignedDynamicFrame;
@@ -1271,6 +1272,7 @@ fn hasLabel(function: MachineFunction, name: []const u8) bool {
         .x87_st0_i80_rax_rdx,
         .x87_binary_pop,
         .x87_compare_pop2,
+        .x87_load_tbyte_rcx,
         .x87_store_tbyte_rcx,
         .x87_load_eax_i32,
         .x87_load_rax_i64,

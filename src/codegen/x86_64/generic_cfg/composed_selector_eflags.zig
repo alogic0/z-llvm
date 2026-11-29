@@ -131,7 +131,7 @@ pub fn instructionEffect(instruction: Instruction) Effect {
         .stack_guard_check, .lock_or_zero_rsp => .clobber,
         .i80_rax_rdx_st0, .x87_truncate_integer => .clobber,
         .x87_st0_i80_rax_rdx => .preserve,
-        .x87_binary_pop, .x87_sqrt_st0, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_rax_i64, .x87_load_xmm0, .x87_store_xmm0 => .preserve,
+        .x87_binary_pop, .x87_sqrt_st0, .x87_load_tbyte_rcx, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_rax_i64, .x87_load_xmm0, .x87_store_xmm0 => .preserve,
         .x87_compare_pop2 => .definition,
         .indirect_jump => .preserve,
         .read_thread_pointer_rax => .preserve,
