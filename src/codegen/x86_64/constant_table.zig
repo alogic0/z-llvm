@@ -17,6 +17,7 @@ pub const ReadOnlyModuleContext = struct {
     declarations: []const ir.FunctionDecl = &.{},
     /// Non-null when source line mapping was explicitly requested for ELF output.
     debug_metadata: ?[]const []const u8 = null,
+    noexecstack: bool = false,
     aliases: []const ir.GlobalAlias = &.{},
 
     pub const DataAddress = struct { symbol: []const u8, global: ir.Global };

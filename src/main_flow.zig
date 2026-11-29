@@ -22,7 +22,7 @@ const fatal = main_flow_writer.fatal;
 const Emit = main_flow_writer.Emit;
 
 const usage =
-    \\usage: z_llvm [--emit=ir|asm|obj|ir-writer|semantic-descriptor|selection-owner-manifest] [--target=triple] [--datalayout=layout] [--passes=list|pipeline] [--pipeline=name] [--trace] [--time] [--quiet] [--report-all-codegen-failures] [--generic-cfg-selector] [--codegen-reachable] [--dwarf-lines] [--pass-limit=N] [--input-limit=N] <input.ll>
+    \\usage: z_llvm [--emit=ir|asm|obj|ir-writer|semantic-descriptor|selection-owner-manifest] [--target=triple] [--datalayout=layout] [--passes=list|pipeline] [--pipeline=name] [--trace] [--time] [--quiet] [--report-all-codegen-failures] [--generic-cfg-selector] [--codegen-reachable] [--dwarf-lines] [--noexecstack] [--pass-limit=N] [--input-limit=N] <input.ll>
     \\       z_llvm --emit=ir-writer
     \\       z_llvm --emit=semantic-descriptor
     \\
@@ -57,6 +57,7 @@ pub fn main(init: std.process.Init) !void {
     var generic_cfg_selector = envFlag(init.environ_map, "ZLLVM_GENERIC_CFG_SELECTOR");
     var codegen_reachable = envFlag(init.environ_map, "ZLLVM_CODEGEN_REACHABLE");
     var dwarf_lines = false;
+    var noexecstack = false;
     var pass_limit: ?usize = null;
     var input_limit: usize = default_input_limit;
     var emit: Emit = .ir;
@@ -86,6 +87,8 @@ pub fn main(init: std.process.Init) !void {
             generic_cfg_selector = true;
         } else if (std.mem.eql(u8, arg, "--codegen-reachable")) {
             codegen_reachable = true;
+        } else if (std.mem.eql(u8, arg, "--noexecstack")) {
+            noexecstack = true;
         } else if (std.mem.eql(u8, arg, "--dwarf-lines")) {
             dwarf_lines = true;
         } else if (std.mem.startsWith(u8, arg, "--profile=")) {
@@ -140,6 +143,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (owner_path != null and emit != .obj) return error.OwnerSidecarRequiresObject;
+    if (noexecstack and emit != .obj) return error.StackNoteRequiresObjectEmission;
     if (dwarf_lines and (emit != .obj or !generic_cfg_selector)) return error.DwarfLinesRequireGenericObjectEmission;
     if (profile_path) |p| {
         if (owner_path) |o| if (std.mem.eql(u8, p, o)) return error.ConflictingOutputPaths;
@@ -234,6 +238,7 @@ pub fn main(init: std.process.Init) !void {
                 .generic_cfg_selector = generic_cfg_selector,
                 .codegen_reachable = codegen_reachable,
                 .dwarf_lines = dwarf_lines,
+                .noexecstack = noexecstack,
                 .profile = profile,
                 .owner_output = owner_path,
             });
@@ -276,6 +281,7 @@ pub fn main(init: std.process.Init) !void {
                 .resolve_direct_definitions = true,
                 .codegen_reachable = codegen_reachable,
                 .dwarf_lines = dwarf_lines,
+                .noexecstack = noexecstack,
                 .profile = profile,
                 .owner_output = owner_path,
             });
@@ -313,6 +319,7 @@ pub fn main(init: std.process.Init) !void {
                 .resolve_direct_definitions = true,
                 .codegen_reachable = codegen_reachable,
                 .dwarf_lines = dwarf_lines,
+                .noexecstack = noexecstack,
                 .profile = profile,
                 .owner_output = owner_path,
             });
@@ -353,6 +360,7 @@ pub fn main(init: std.process.Init) !void {
             .generic_cfg_selector = generic_cfg_selector,
             .codegen_reachable = codegen_reachable,
             .dwarf_lines = dwarf_lines,
+            .noexecstack = noexecstack,
             .profile = profile,
             .owner_output = owner_path,
         });

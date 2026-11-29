@@ -276,6 +276,10 @@ fn buildObjectWithOptionalModuleContext(
         }
     }
 
+    const stack_note_name = if (module_context != null and module_context.?.noexecstack)
+        try appendString(&shstrtab, allocator, ".note.GNU-stack")
+    else
+        null;
     const ehdr_size: u64 = 64;
     var cursor = alignForward(ehdr_size, text_alignment);
     const text_offset = cursor;
@@ -325,13 +329,18 @@ fn buildObjectWithOptionalModuleContext(
     cursor = alignForward(cursor, 8);
     const shoff = cursor;
 
-    const section_count = if (debug_metadata != null) ordinary_count + 5 else ordinary_count;
+    const stack_note_index = if (debug_metadata != null) ordinary_count + 5 else ordinary_count;
+    const section_count = stack_note_index + @intFromBool(stack_note_name != null);
     const total_size = shoff + section_count * 64;
     var object = try allocator.alloc(u8, total_size);
     errdefer allocator.free(object);
     @memset(object, 0);
 
     writeElfHeader(object[0..64], shoff, section_count, 7);
+    if (stack_note_name) |name| {
+        const start = shoff + @as(u64, stack_note_index) * 64;
+        writeSectionHeader(object[start..][0..64], .{ .name_offset = name, .kind = 1, .flags = 0, .offset = shoff, .size = 0 });
+    }
     if (debug_metadata != null) {
         for (debug_sections, debug_bytes, ordinary_count..) |section, bytes, index| {
             @memcpy(object[section.offset..][0..bytes.len], bytes);
