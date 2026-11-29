@@ -1111,7 +1111,7 @@ test "x86_64 generic CFG forwards stack-sourced mixed aggregate through pointer 
     try std.testing.expect((load_sse_index orelse return error.TestExpectedEqual) < (call_index orelse return error.TestExpectedEqual));
 }
 
-test "x86_64 SysV call planner rejects varargs explicitly" {
+test "x86_64 SysV call planner assigns promoted variadic doubles to SSE" {
     const input =
         \\target triple = "x86_64-unknown-linux-gnu"
         \\
@@ -1129,13 +1129,13 @@ test "x86_64 SysV call planner rejects varargs explicitly" {
     try module.verify();
 
     const call = module.functions.items[0].blocks.items[0].instructions.items[0].kind.call;
-    try std.testing.expectError(
-        abi_boundaries.Category.varargs.errorValue(),
-        codegen.x86_64.sysvCallPlanCountsForTest(std.testing.allocator, module.functions.items[0], call),
-    );
+    const counts = try codegen.x86_64.sysvCallPlanCountsForTest(std.testing.allocator, module.functions.items[0], call);
+    try std.testing.expectEqual(1, counts.gpr_args);
+    try std.testing.expectEqual(1, counts.sse_args);
+    try std.testing.expectEqual(0, counts.stack_args);
 }
 
-test "x86_64 SysV call planner rejects indirect varargs explicitly" {
+test "x86_64 SysV call planner assigns indirect variadic scalar calls" {
     const input =
         \\target triple = "x86_64-unknown-linux-gnu"
         \\
@@ -1152,14 +1152,15 @@ test "x86_64 SysV call planner rejects indirect varargs explicitly" {
 
     const call = module.functions.items[0].blocks.items[0].instructions.items[0].kind.call;
     try std.testing.expect(call.callee_value != null);
-    try std.testing.expectError(
-        abi_boundaries.Category.varargs.errorValue(),
-        codegen.x86_64.sysvCallPlanCountsForTest(std.testing.allocator, module.functions.items[0], call),
-    );
-    try std.testing.expectError(
-        abi_boundaries.Category.varargs.errorValue(),
-        codegen.x86_64.lowerFunction(std.testing.allocator, module.target_triple.?, module.functions.items[0]),
-    );
+    const counts = try codegen.x86_64.sysvCallPlanCountsForTest(std.testing.allocator, module.functions.items[0], call);
+    try std.testing.expectEqual(2, counts.gpr_args);
+    try std.testing.expectEqual(0, counts.sse_args);
+    var machine = try codegen.x86_64.lowerFunction(std.testing.allocator, module.target_triple.?, module.functions.items[0]);
+    defer machine.deinit(std.testing.allocator);
+    for (machine.instructions.items) |instruction| {
+        if (instruction == .indirect_call_stack) return;
+    }
+    return error.ExpectedVariadicCallThroughFrame;
 }
 
 test "x86_64 SysV call planner treats tail markers by ABI requirement" {
