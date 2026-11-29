@@ -103,12 +103,11 @@ pub fn executeImmediateRhsScalar(
         );
     const source_name = try immediateScalarNamedSource(Authority, transaction, source_index);
     try validateImmediateScalarSource(Authority, transaction, source_index, bits);
-    const preamble: ImmediateAccumulatorPreamble = if (bits == 64 and
-        action.operation == .@"and" and action.literal == std.math.maxInt(u32) and
-        transaction.selector.stack_frame_bytes == 0)
+    const planned_preamble = immediateAccumulatorPreamble(semantic_plan, bits);
+    const preamble: ImmediateAccumulatorPreamble = if (planned_preamble == .spill_source and transaction.selector.stack_frame_bytes == 0)
         .scratch_preferred
     else
-        immediateAccumulatorPreamble(semantic_plan, bits);
+        planned_preamble;
     try preserveImmediateUnrelatedAccumulator(
         Authority,
         transaction,

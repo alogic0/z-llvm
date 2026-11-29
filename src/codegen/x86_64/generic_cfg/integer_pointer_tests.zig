@@ -131,3 +131,36 @@ test "integer pointer nondefault targets remain a parser boundary" {
     ;
     try std.testing.expectError(error.UnsupportedType, ir.Module.parse(std.testing.allocator, text));
 }
+
+test "frameless wide immediate shifts preserve the unrelated accumulator value" {
+    const a = std.testing.allocator;
+    var module = try ir.Module.parse(a,
+        \\target datalayout = "e-p:64:64-i64:64"
+        \\define ptr @packed(i64 %lo, i64 %hi) {
+        \\entry:
+        \\  %h = shl i64 %hi, 16
+        \\  %l = shl i64 %lo, 1
+        \\  %bits = or i64 %h, %l
+        \\  %tag = or i64 %bits, 1
+        \\  %p = inttoptr i64 %tag to ptr
+        \\  ret ptr %p
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    const function = module.functions.items[0];
+    const ctx: machine.ReadOnlyModuleContext = .{ .globals = module.globals.items, .named_types = module.named_types.items, .target_datalayout = module.target_datalayout };
+    var lowered = machine.MachineFunction.init(function.name, function.ret_ty);
+    defer lowered.deinit(a);
+    try std.testing.expectEqual(selector.SelectionResult.selected, try selector.tryLowerWithContext(a, &lowered, function, &ctx));
+    try verify.verifyFunction(lowered);
+    const code = try encoding.encodeFunction(a, lowered);
+    defer a.free(code);
+    const memory = try std.posix.mmap(null, code.len, .{ .READ = true, .WRITE = true, .EXEC = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(memory);
+    @memcpy(memory[0..code.len], code);
+    const run: *const fn (u64, u64) callconv(.c) usize = @ptrCast(memory.ptr);
+    const cases = [_]u64{ 0, 1, 0x1234, 0x0123456789abcdef, 0xffffffffffffffff };
+    for (cases) |lo| for (cases) |hi|
+        try std.testing.expectEqual((hi << 16) | (lo << 1) | 1, run(lo, hi));
+}
