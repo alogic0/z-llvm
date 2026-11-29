@@ -519,6 +519,11 @@ pub const Instruction = union(enum) {
     /// Pop ST0 into a zero-padded private16-byte temporary, then RAX/RDX.
     /// Net RSP delta0; upper48 RDX bits are zero; flags are preserved.
     x87_st0_i80_rax_rdx,
+    x87_compare_pop2: enum { quiet, signaling },
+    x87_store_tbyte_rcx,
+    x87_load_eax_i32,
+    x87_load_xmm0: enum { single, double },
+    x87_store_xmm0: enum { single, double },
     x87_binary_pop: enum { add, sub, mul, div },
     x87_sqrt_st0,
     sqrtss_xmm0,
