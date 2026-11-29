@@ -1,6 +1,7 @@
 const std = @import("std");
 comptime {
     _ = @import("codegen/x86_64/variable_frame.zig");
+    _ = @import("codegen/x86_64/generic_cfg/dynamic_stack.zig");
     _ = @import("mc/dynamic_stack.zig");
     _ = @import("codegen/x86_64/generic_cfg/constrained_fp.zig");
     _ = @import("codegen/x86_64/generic_cfg/rewrite_builder_tests.zig");
