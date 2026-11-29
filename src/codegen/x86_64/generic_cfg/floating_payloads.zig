@@ -2,6 +2,7 @@
 //! boundary. Arithmetic and numerical conversions retain separate contracts.
 const std = @import("std");
 const ir = @import("../../../ir.zig");
+const fp = @import("../../../analysis/fp_semantics.zig");
 const machine = @import("../machine.zig");
 const addresses = @import("../symbol_address.zig");
 const helpers = @import("composed_helpers.zig");
@@ -78,6 +79,14 @@ const Builder = struct {
         return .{ .named = name };
     }
 
+    fn nativeLiteral(b: Builder, ty: ir.Type, raw: u128) !ir.Value {
+        const carrier_ty: ir.Type = .{ .int = if (ty == .double) 64 else 32 };
+        const logical: ir.Type = .{ .int = if (ty == .half) 16 else carrier_ty.int };
+        var bits = try b.emit(.{ .binary = .{ .op = .add, .ty = carrier_ty, .lhs = .{ .int = @intCast(raw) }, .rhs = .{ .int = 0 } } });
+        if (!logical.eql(carrier_ty)) bits = try b.emit(.{ .cast = .{ .op = .trunc, .from_ty = carrier_ty, .value = bits, .to_ty = logical } });
+        return b.emit(.{ .cast = .{ .op = .bitcast, .from_ty = logical, .value = bits, .to_ty = ty } });
+    }
+
     fn home(b: Builder) !ir.Value {
         return b.emit(.{ .alloca = .{ .allocated_ty = .{ .int = 128 }, .attrs = "align 16" } });
     }
@@ -124,13 +133,21 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
 }
 
 fn nativeConstantReturns(a: std.mem.Allocator, function: ir.Function, context: ?*const machine.ReadOnlyModuleContext) !?ir.Function {
-    if ((function.ret_ty != .half and function.ret_ty != .float and function.ret_ty != .double) or !advisory(function.ret_attrs) or
+    const aggregate = function.ret_ty == .aggregate and @import("../sysv_abi.zig").sseAggregateReturnKind(function.ret_ty) != null;
+    if ((!aggregate and function.ret_ty != .half and function.ret_ty != .float and function.ret_ty != .double) or !advisory(function.ret_attrs) or
         !helpers.isDefaultOrFastcc(function.calling_conv) or !addresses.supportsLayout(if (context) |ctx| ctx.target_datalayout else null)) return null;
     var needed_return = false;
-    for (function.blocks.items) |block| if (block.terminator) |term| if (term == .ret and term.ret.value != null and term.ret.value.? == .fp) {
-        _ = @import("../../../analysis/fp_semantics.zig").scalarLiteralBits(term.ret.ty, term.ret.value.?.fp) catch return null;
-        needed_return = true;
-    };
+    for (function.blocks.items) |block| {
+        if (aggregate) {
+            for (block.instructions.items) |inst| if (aggregateLiteral(inst, function.ret_ty)) |text| {
+                _ = fp.scalarLiteralBits(.double, text) catch return null;
+                needed_return = true;
+            };
+        } else if (block.terminator) |term| if (term == .ret and term.ret.value != null and term.ret.value.? == .fp) {
+            _ = fp.scalarLiteralBits(term.ret.ty, term.ret.value.?.fp) catch return null;
+            needed_return = true;
+        };
+    }
     if (!needed_return) return null;
     var result = function;
     result.blocks = .empty;
@@ -138,19 +155,32 @@ fn nativeConstantReturns(a: std.mem.Allocator, function: ir.Function, context: ?
     defer names.deinit(a);
     for (function.blocks.items) |original| {
         var block = original;
-        block.instructions = try original.instructions.clone(a);
-        if (block.terminator) |*term| if (term.* == .ret and term.ret.value != null and term.ret.value.? == .fp) {
-            const raw = try @import("../../../analysis/fp_semantics.zig").scalarLiteralBits(term.ret.ty, term.ret.value.?.fp);
-            const wide: ir.Type = .{ .int = if (term.ret.ty == .double) 64 else 32 };
-            const logical: ir.Type = .{ .int = if (term.ret.ty == .half) 16 else wide.int };
-            const b: Builder = .{ .allocator = a, .function = function, .block = &block, .serial = &names };
-            var bits = try b.emit(.{ .binary = .{ .op = .add, .ty = wide, .lhs = .{ .int = @intCast(raw) }, .rhs = .{ .int = 0 } } });
-            if (!logical.eql(wide)) bits = try b.emit(.{ .cast = .{ .op = .trunc, .from_ty = wide, .value = bits, .to_ty = logical } });
-            term.ret.value = try b.emit(.{ .cast = .{ .op = .bitcast, .from_ty = logical, .value = bits, .to_ty = term.ret.ty } });
-        };
+        const b: Builder = .{ .allocator = a, .function = function, .block = &block, .serial = &names };
+        if (aggregate) {
+            block.instructions = .empty;
+            for (original.instructions.items) |inst| {
+                var copy = inst;
+                if (aggregateLiteral(inst, function.ret_ty)) |text| {
+                    copy.kind.insertvalue.value = try b.nativeLiteral(.double, try fp.scalarLiteralBits(.double, text));
+                }
+                try block.instructions.append(a, copy);
+            }
+        } else {
+            block.instructions = try original.instructions.clone(a);
+            if (block.terminator) |*term| if (term.* == .ret and term.ret.value != null and term.ret.value.? == .fp) {
+                term.ret.value = try b.nativeLiteral(term.ret.ty, try fp.scalarLiteralBits(term.ret.ty, term.ret.value.?.fp));
+            };
+        }
         try result.blocks.append(a, block);
     }
     return result;
+}
+
+fn aggregateLiteral(inst: ir.Instruction, ret_ty: ir.Type) ?[]const u8 {
+    if (inst.removed or inst.kind != .insertvalue) return null;
+    const insert = inst.kind.insertvalue;
+    if (!insert.aggregate_ty.eql(ret_ty) or insert.value_ty != .double or insert.value != .fp) return null;
+    return insert.value.fp;
 }
 
 fn expand(allocator: std.mem.Allocator, function: ir.Function, context: ?*const machine.ReadOnlyModuleContext) !?ir.Function {

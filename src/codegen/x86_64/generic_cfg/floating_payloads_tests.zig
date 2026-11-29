@@ -43,6 +43,24 @@ test "native floating literal returns preserve payloads branch effects and sourc
     }
 }
 
+test "native floating literal returns retain both SysV aggregate payloads" {
+    const source =
+        \\define { double, double } @pair() {
+        \\entry:
+        \\  %head = insertvalue { double, double } poison, double 0x8000000000000000, 0
+        \\  %pair = insertvalue { double, double } %head, double 0xFFF8000000000042, 1
+        \\  ret { double, double } %pair
+        \\}
+    ;
+    const Pair = extern struct { re: f64, im: f64 };
+    const code = try executable(source);
+    defer std.posix.munmap(code);
+    const run: *const fn () callconv(.c) Pair = @ptrCast(code.ptr);
+    const result = run();
+    try std.testing.expectEqual(@as(u64, 0x8000000000000000), @as(u64, @bitCast(result.re)));
+    try std.testing.expectEqual(@as(u64, 0xFFF8000000000042), @as(u64, @bitCast(result.im)));
+}
+
 test "native floating literal returns reject malformed or nonrepresentable spellings" {
     for ([_][]const u8{ "half 0xH123", "float 0x3FF0000000000001", "float 0x7FF0000000000001", "double 0xFFFFFFFFFFFFFFFFF" }) |typed| {
         const space = std.mem.indexOfScalar(u8, typed, ' ').?;
