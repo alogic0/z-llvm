@@ -223,3 +223,37 @@ test "standalone GNU asm emits PAUSE and preserves the empty memory barrier" {
         try std.testing.expect(asm_forms.classify(call) == null);
     }
 }
+
+test "standalone GNU HLT retains a volatile memory clobber and the following return" {
+    const gpa = std.testing.allocator;
+    var module = try ir.Module.parse(gpa,
+        \\define void @halt() {
+        \\entry:
+        \\  call void asm sideeffect "hlt", "~{memory},~{dirflag},~{fpsr},~{flags}"()
+        \\  ret void
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    const function = module.functions.items[0];
+    const call = function.blocks.items[0].instructions.items[0].kind.call;
+    try std.testing.expect(asm_forms.classify(call).? == .halt);
+    var machine = try codegen.x86_64.lowerFunctionWithOptions(gpa, "x86_64-unknown-linux-musl", function, .{ .generic_cfg_selector = true });
+    defer machine.deinit(gpa);
+    const bytes = try encoding.encodeFunction(gpa, machine);
+    defer gpa.free(bytes);
+    try std.testing.expectEqual(@as(u32, 1), encoding.instructionSize(.hlt));
+    try std.testing.expect(std.mem.find(u8, bytes, &.{0xf4}) != null);
+    try std.testing.expectEqual(@as(u8, 0xc3), bytes[bytes.len - 1]);
+    for (0..4) |i| {
+        var changed = call;
+        switch (i) {
+            0 => changed.inline_asm.?.sideeffect = false,
+            1 => changed.inline_asm.?.constraints = "~{memory},~{rax}",
+            2 => changed.inline_asm.?.template = "hlt;ret",
+            3 => changed.ret_ty = .{ .int = 32 },
+            else => unreachable,
+        }
+        try std.testing.expect(asm_forms.classify(changed) == null);
+    }
+}

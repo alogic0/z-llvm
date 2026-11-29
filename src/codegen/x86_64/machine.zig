@@ -823,6 +823,7 @@ pub const Instruction = union(enum) {
     indirect_jump: struct { reg: ArgReg, targets: []const []const u8 },
     syscall,
     pause,
+    hlt,
     /// Save or check the x86-64 Linux TLS stack guard at this RSP displacement.
     stack_guard_save: u32,
     stack_guard_check: u32,
