@@ -474,6 +474,8 @@ pub const Instruction = union(enum) {
     cvttss2si_xmm0_eax,
     cvttsd2si_xmm0_eax,
     cvtt_fp_xmm0_rax: struct { double: bool, unsigned: bool },
+    /// Signed CVTSS2SIQ/CVTSD2SIQ observing the current MXCSR rounding mode.
+    cvt_mxcsr_xmm0_rax: bool,
     cvtsd2ss_xmm0_xmm0,
     cvtss2sd_xmm0_xmm0,
     cvtsd2ss_xmm: struct {

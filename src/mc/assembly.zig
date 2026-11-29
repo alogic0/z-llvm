@@ -1486,6 +1486,7 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .cvttss2si_xmm0_eax => try writer.writeAll("\tcvttss2si %xmm0, %eax\n"),
             .cvttsd2si_xmm0_eax => try writer.writeAll("\tcvttsd2si %xmm0, %eax\n"),
             .cvtt_fp_xmm0_rax => |op| try @import("constrained_conversion.zig").write(writer, op.double, op.unsigned),
+            .cvt_mxcsr_xmm0_rax => |double| try writer.writeAll(if (double) "\tcvtsd2siq %xmm0, %rax\n" else "\tcvtss2siq %xmm0, %rax\n"),
             .cvtsd2ss_xmm0_xmm0 => try writer.writeAll("\tcvtsd2ss %xmm0, %xmm0\n"),
             .cvtss2sd_xmm0_xmm0 => try writer.writeAll("\tcvtss2sd %xmm0, %xmm0\n"),
             .sqrtss_xmm0 => try writer.writeAll("\tsqrtss %xmm0, %xmm0\n"),

@@ -7,6 +7,7 @@ const sysv = @import("sysv_abi.zig");
 pub const Operation = union(enum) {
     compiler_barrier,
     spin_pause,
+    round_sse_to_i64,
     locked_stack_barrier,
     halt,
     linux_syscall: u3,
@@ -61,6 +62,15 @@ pub fn classify(call: ir.CallInst) ?Operation {
     const runtime = @import("linux_runtime_asm.zig");
     if (runtime.plain(call)) {
         const default_clobbers = "~{dirflag},~{fpsr},~{flags}";
+        if (call.args.items.len == 1 and call.ret_ty.eql(.{ .int = 64 }) and
+            std.mem.eql(u8, asm_value.constraints, "=r,x," ++ default_clobbers))
+        {
+            const arg = call.args.items[0];
+            if (arg.attrs == null and !arg.abi_split_integer and !arg.abi_x87_memory and
+                ((arg.ty == .float and std.mem.eql(u8, asm_value.template, "cvtss2si $1, $0")) or
+                (arg.ty == .double and std.mem.eql(u8, asm_value.template, "cvtsd2si $1, $0"))))
+                return .round_sse_to_i64;
+        }
         if (asm_value.sideeffect and call.ret_ty == .void and call.args.items.len == 0 and
             (std.mem.eql(u8, asm_value.constraints, default_clobbers) or std.mem.eql(u8, asm_value.constraints, "~{memory}," ++ default_clobbers)))
         {

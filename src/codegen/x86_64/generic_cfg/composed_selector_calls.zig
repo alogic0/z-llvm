@@ -680,6 +680,18 @@ fn lowerSystemAssembly(selector: *ComposedBlockSelector, result: ?[]const u8, ca
         try definition.commit();
         return null;
     }
+    if (operation == .round_sse_to_i64) {
+        if (result == null and !call.inline_asm.?.sideeffect) return null;
+        const arg = call.args.items[0];
+        var definition = try selector_state.AccumulatorDefinitionTransaction.begin(selector);
+        defer definition.deinit();
+        if (try definition.prepare(.preserve, .spill_live)) |diag| return diag;
+        if (try selector_fp.materializeFpValue(selector, arg.value, .xmm0, if (arg.ty == .double) 64 else 32)) |diag| return diag;
+        try selector.machine.instructions.append(selector.allocator, .{ .cvt_mxcsr_xmm0_rax = arg.ty == .double });
+        if (result) |name| try definition.define(name, .fullRax());
+        try definition.commit();
+        return null;
+    }
     if (operation == .valgrind_client_request) {
         const name = result orelse return .{ .unsupported_value = "inline-asm-result" };
         for (call.args.items) |arg| if (arg.value != .named) return .{ .no_emitter = "inline-asm-client-request-literal" };
@@ -734,7 +746,7 @@ fn lowerSystemAssembly(selector: *ComposedBlockSelector, result: ?[]const u8, ca
     } else if (try selector_state.spillLiveCallerClobbersForCall(selector)) |diagnostic| return diagnostic;
     if (try selector_state.preserveFixedCallInputs(selector, call)) |diagnostic| return diagnostic;
     switch (operation) {
-        .compiler_barrier, .spin_pause, .halt, .locked_stack_barrier, .unsigned_divide, .valgrind_client_request, .read_thread_pointer => unreachable,
+        .compiler_barrier, .spin_pause, .halt, .locked_stack_barrier, .round_sse_to_i64, .unsigned_divide, .valgrind_client_request, .read_thread_pointer => unreachable,
         .munmap_exit => {
             for (call.args.items, [_]ArgReg{ .rdi, .rsi }) |arg, reg| {
                 if (try lowerDirectCallArg(selector, arg, reg)) |diagnostic| return diagnostic;
