@@ -224,6 +224,12 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) !core.Module {
     }
 
     if (current_function != null) return error.UnclosedFunction;
-    if (module.functions.items.len == 0 and module.module_asm.items.len == 0 and module.named_types.items.len == 0 and module.globals.items.len == 0 and module.aliases.items.len == 0 and module.comdats.items.len == 0 and module.declarations.items.len == 0 and module.metadata.items.len == 0 and module.attribute_groups.items.len == 0) return error.EmptyModule;
+    // Preprocessing may legitimately remove every C definition for a target.
+    // A parsed module header still identifies the resulting translation unit.
+    if (module.source_filename == null and module.target_triple == null and module.target_datalayout == null and
+        module.functions.items.len == 0 and module.module_asm.items.len == 0 and module.named_types.items.len == 0 and
+        module.globals.items.len == 0 and module.aliases.items.len == 0 and module.comdats.items.len == 0 and
+        module.declarations.items.len == 0 and module.metadata.items.len == 0 and module.attribute_groups.items.len == 0)
+        return error.EmptyModule;
     return module;
 }

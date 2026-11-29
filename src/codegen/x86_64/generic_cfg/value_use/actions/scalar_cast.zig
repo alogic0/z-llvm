@@ -86,7 +86,7 @@ pub fn validateAccumulatorScalarCastAction(action: *const Types.AccumulatorScala
         return error.ValueUseScalarCastFormUnsupported;
     }
     if (action.op == .inttoptr) {
-        if (action.from_bits != 64 or action.to_bits != 64 or action.immediate != null or action.exact_ei)
+        if (action.from_bits != 64 or action.to_bits != 64 or action.exact_ei)
             return error.ValueUseScalarCastFormUnsupported;
         return;
     }
