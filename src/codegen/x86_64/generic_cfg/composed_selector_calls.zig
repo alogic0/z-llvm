@@ -679,6 +679,19 @@ fn lowerSystemAssembly(selector: *ComposedBlockSelector, result: ?[]const u8, ca
         try definition.commit();
         return null;
     }
+    if (operation == .tied_word_barrier) {
+        // The opaque read/write operand must survive IR optimization. The
+        // empty machine template leaves the input register value intact.
+        const name = result orelse return null;
+        const input = call.args.items[0].value;
+        var definition = try selector_state.AccumulatorDefinitionTransaction.begin(selector);
+        defer definition.deinit();
+        if (try definition.prepare(.preserve, accumulatorInputDisplacement(selector, input, .spill_live))) |diag| return diag;
+        try definition.materialize(input, .fullRax());
+        try definition.define(name, .fullRax());
+        try definition.commit();
+        return null;
+    }
     if (operation == .valgrind_client_request) {
         const name = result orelse return .{ .unsupported_value = "inline-asm-result" };
         for (call.args.items) |arg| if (arg.value != .named) return .{ .no_emitter = "inline-asm-client-request-literal" };
@@ -733,7 +746,7 @@ fn lowerSystemAssembly(selector: *ComposedBlockSelector, result: ?[]const u8, ca
     } else if (try selector_state.spillLiveCallerClobbersForCall(selector)) |diagnostic| return diagnostic;
     if (try selector_state.preserveFixedCallInputs(selector, call)) |diagnostic| return diagnostic;
     switch (operation) {
-        .compiler_barrier, .spin_pause, .halt, .locked_stack_barrier, .unsigned_divide, .valgrind_client_request, .read_thread_pointer => unreachable,
+        .compiler_barrier, .tied_word_barrier, .spin_pause, .halt, .locked_stack_barrier, .unsigned_divide, .valgrind_client_request, .read_thread_pointer => unreachable,
         .munmap_exit => {
             for (call.args.items, [_]ArgReg{ .rdi, .rsi }) |arg, reg| {
                 if (try lowerDirectCallArg(selector, arg, reg)) |diagnostic| return diagnostic;
