@@ -25,7 +25,8 @@ pub const ReadOnlyModuleContext = struct {
 
     /// Prove an alias chain reaches ordinary data while retaining the original
     /// symbol for relocation, visibility and interposition. Alias emission is
-    /// owned by the complete dependency route; cycles and weak links stay closed.
+    /// owned by the complete dependency route. The named hidden weak definition
+    /// can be replaced at static link time; its relocation must name the alias.
     pub fn dataAddress(context: ReadOnlyModuleContext, symbol: []const u8) ?DataAddress {
         if (context.findGlobal(symbol)) |global| return .{ .symbol = global.name, .global = global };
         if (!context.require_resolved_aliases) return null;
@@ -37,6 +38,7 @@ pub const ReadOnlyModuleContext = struct {
             } else return null;
             switch (alias.linkage) {
                 .default, .external, .internal, .private => {},
+                .weak => if (original != null or alias.visibility != .hidden) return null,
                 else => return null,
             }
             if (original == null) original = alias.name;
