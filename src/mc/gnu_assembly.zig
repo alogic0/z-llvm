@@ -6,6 +6,19 @@ const elf = std.elf;
 const E = elf.Elf64;
 const W = std.Io.Writer;
 const prefix = ".Lzllvm_tu_section_";
+const ir = @import("../ir.zig");
+const machine = @import("../codegen/x86_64/machine.zig");
+const dwarf_lines = @import("dwarf_lines.zig");
+
+pub const DefinitionSections = struct {
+    functions: bool = false,
+    data: bool = false,
+
+    fn splits(self: DefinitionSections, section: E.Shdr) bool {
+        if (!section.flags.shf.ALLOC) return false;
+        return if (section.flags.shf.EXECINSTR) self.functions else self.data;
+    }
+};
 
 fn part(bytes: []const u8, off: usize, len: usize) ![]const u8 {
     if (off > bytes.len or len > bytes.len - off) return error.InvalidGeneratedObject;
@@ -37,7 +50,9 @@ fn sectionName(name: []const u8) ![]const u8 {
 }
 
 fn less(_: void, a: E.Sym, b: E.Sym) bool {
-    return a.shndx < b.shndx or (a.shndx == b.shndx and a.value < b.value);
+    if (a.shndx != b.shndx) return a.shndx < b.shndx;
+    if (a.value != b.value) return a.value < b.value;
+    return a.size < b.size;
 }
 
 fn binding(w: *W, sym: E.Sym, name: []const u8) !void {
@@ -163,7 +178,112 @@ fn moduleAssembly(a: std.mem.Allocator, lines: []const []const u8, w: *W, diagno
     }
 }
 
-pub fn write(a: std.mem.Allocator, object: []const u8, lines: []const []const u8, w: *W, diagnostics: *W) !void {
+fn sectionDirective(w: *W, name: []const u8, suffix: []const u8, s: E.Shdr, nobits: bool) !void {
+    try w.print(".section {s}{s},\"", .{ name, suffix });
+    if (s.flags.shf.ALLOC) try w.writeByte('a');
+    if (s.flags.shf.WRITE) try w.writeByte('w');
+    if (s.flags.shf.EXECINSTR) try w.writeByte('x');
+    if (s.flags.shf.TLS) try w.writeByte('T');
+    try w.print("\",@{s}\n", .{if (nobits) "nobits" else "progbits"});
+    if (s.addralign > 1) try w.print(".balign {d}\n", .{s.addralign});
+}
+
+const Relocations = struct {
+    symbols: []align(1) const E.Sym,
+    strtab: []const u8,
+
+    fn write(self: Relocations, w: *W, r: E.Rela, anchor: []const u8, start: u64) !void {
+        const kind: elf.R_X86_64 = @fromBackingInt(r.info.type);
+        switch (kind) {
+            .@"64", .PC32, .PLT32, .GOTPCREL, .@"32", .@"32S", .TPOFF32, .GOTTPOFF, .TLSGD, .GOTPCRELX, .REX_GOTPCRELX => {},
+            else => return error.UnsupportedGnuAssemblyRelocation,
+        }
+        const target = self.symbols[r.info.sym];
+        try w.print(".reloc {s}+{d},R_X86_64_{s},", .{ anchor, r.offset - start, @tagName(kind) });
+        if (target.info.type == .SECTION)
+            try w.print(prefix ++ "{d}", .{target.shndx})
+        else
+            try w.writeAll(try safeName(try nameAt(self.strtab, target.name)));
+        if (r.addend >= 0) try w.writeByte('+');
+        try w.print("{d}\n", .{r.addend});
+    }
+};
+
+fn decodedName(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    var decoded: std.ArrayList(u8) = .empty;
+    try @import("symbol_names.zig").append(a, &decoded, raw);
+    return safeName(decoded.items);
+}
+
+fn relocationLess(_: void, left: E.Rela, right: E.Rela) bool {
+    return left.offset < right.offset;
+}
+
+const Globals = std.StringHashMapUnmanaged(ir.Global);
+
+fn splitSection(a: std.mem.Allocator, w: *W, object: []const u8, section: E.Shdr, name: []const u8, defs: []const E.Sym, relocs: []const E.Rela, refs: Relocations, globals: *const Globals) !void {
+    const bytes = if (section.type == .NOBITS) &.{} else try part(object, section.offset, section.size);
+    var pos: u64 = 0;
+    var next_reloc: usize = 0;
+    for (defs) |sym| {
+        if (sym.value < pos or sym.value > section.size or sym.size > section.size - sym.value) return error.InvalidDefinitionExtent;
+        if (bytes.len != 0 and !std.mem.allEqual(u8, bytes[pos..sym.value], 0)) return error.UnownedSectionData;
+        pos = sym.value + sym.size;
+        const data = if (bytes.len != 0) bytes[sym.value..pos] else &.{};
+        const first = next_reloc;
+        while (next_reloc < relocs.len and relocs[next_reloc].offset < pos) : (next_reloc += 1) {
+            if (relocs[next_reloc].offset < sym.value) return error.UnownedSectionRelocation;
+        }
+        const symbol = try safeName(try nameAt(refs.strtab, sym.name));
+        var shdr = section;
+        var section_name = name;
+        var explicit = false;
+        if (globals.get(symbol)) |global| {
+            const properties = try @import("../codegen/x86_64/symbol_address.zig").globalProperties(global);
+            explicit = properties.explicit_section;
+            if (properties.alignment) |alignment| shdr.addralign = alignment;
+            if (!explicit and !properties.tls and global.kind == .constant) {
+                if (first == next_reloc) {
+                    section_name = ".rodata";
+                    shdr.flags.shf.WRITE = false;
+                } else {
+                    section_name = ".data.rel.ro";
+                    shdr.flags.shf.WRITE = true;
+                }
+            }
+        }
+        const nobits = section.type == .NOBITS or
+            (!explicit and shdr.flags.shf.WRITE and first == next_reloc and std.mem.allEqual(u8, data, 0));
+        if (nobits and std.mem.eql(u8, section_name, ".data")) section_name = ".bss";
+        if (nobits and std.mem.eql(u8, section_name, ".tdata")) section_name = ".tbss";
+        const suffix = if (explicit) "" else try std.fmt.allocPrint(a, ".{s}", .{symbol});
+        const anchor = try std.fmt.allocPrint(a, prefix ++ "def_{s}", .{symbol});
+        try sectionDirective(w, section_name, suffix, shdr, nobits);
+        try w.print("{s}:\n{s}:\n.size {s},{d}\n", .{ anchor, symbol, symbol, sym.size });
+        if (nobits) {
+            if (sym.size != 0) try w.print(".zero {d}\n", .{sym.size});
+        } else try payload(w, data);
+        for (relocs[first..next_reloc]) |r| try refs.write(w, r, anchor, sym.value);
+        if (sym.info.type == .FUNC) try w.print(prefix ++ "end_{s}:\n", .{symbol});
+    }
+    if (next_reloc != relocs.len) return error.UnownedSectionRelocation;
+    if (bytes.len != 0 and !std.mem.allEqual(u8, bytes[pos..], 0)) return error.UnownedSectionData;
+}
+
+pub fn write(a: std.mem.Allocator, object: []const u8, lines: []const []const u8, options: DefinitionSections, aliases: []const ir.GlobalAlias, globals: []const ir.Global, w: *W, diagnostics: *W) !void {
+    var scratch = std.heap.ArenaAllocator.init(a);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var data_by_name: Globals = .empty;
+    if (options.data) for (globals) |global| {
+        var decoded: std.ArrayList(u8) = .empty;
+        try @import("symbol_names.zig").append(arena, &decoded, global.name);
+        try data_by_name.put(arena, decoded.items, global);
+    };
+    var alias_targets: std.StringHashMapUnmanaged([]const u8) = .empty;
+    if (options.functions or options.data) for (aliases) |alias| {
+        try alias_targets.put(arena, try decodedName(arena, alias.name), try decodedName(arena, alias.target));
+    };
     const h = std.mem.bytesToValue(E.Ehdr, (try part(object, 0, @sizeOf(E.Ehdr)))[0..@sizeOf(E.Ehdr)]);
     if (h.type != .REL or h.machine != .X86_64 or h.shentsize != @sizeOf(E.Shdr)) return error.InvalidGeneratedObject;
     const sections = try records(E.Shdr, try part(object, h.shoff, @as(usize, h.shnum) * h.shentsize));
@@ -184,6 +304,12 @@ pub fn write(a: std.mem.Allocator, object: []const u8, lines: []const []const u8
         try binding(w, sym, name);
         if (sym.shndx != elf.SHN_UNDEF) {
             if (sym.shndx >= sections.len) return error.UnsupportedGnuAssemblySymbol;
+            if (options.splits(sections[sym.shndx])) {
+                if (alias_targets.get(name)) |target| {
+                    try w.print(".set {s},{s}\n.size {s},{d}\n", .{ name, target, name, sym.size });
+                    continue;
+                }
+            }
             try definitions.append(a, sym);
         }
     }
@@ -194,13 +320,21 @@ pub fn write(a: std.mem.Allocator, object: []const u8, lines: []const []const u8
         .PROGBITS, .NOBITS => {
             const flags: u64 = @bitCast(s.flags);
             if (flags & ~@as(u64, elf.SHF_WRITE | elf.SHF_ALLOC | elf.SHF_EXECINSTR | elf.SHF_TLS) != 0 or s.entsize != 0) return error.UnsupportedGnuAssemblySection;
-            try w.print(".section {s},\"", .{try sectionName(try nameAt(names, s.name))});
-            if (s.flags.shf.ALLOC) try w.writeByte('a');
-            if (s.flags.shf.WRITE) try w.writeByte('w');
-            if (s.flags.shf.EXECINSTR) try w.writeByte('x');
-            if (s.flags.shf.TLS) try w.writeByte('T');
-            try w.print("\",@{s}\n", .{if (s.type == .NOBITS) "nobits" else "progbits"});
-            if (s.addralign > 1) try w.print(".balign {d}\n", .{s.addralign});
+            const name = try sectionName(try nameAt(names, s.name));
+            var relocs: std.ArrayList(E.Rela) = .empty;
+            for (sections) |rs| {
+                if (rs.type != .RELA or rs.info != sec_index) continue;
+                for (try records(E.Rela, try part(object, rs.offset, rs.size))) |r| try relocs.append(arena, r);
+            }
+            const refs: Relocations = .{ .symbols = symbols, .strtab = strtab };
+            if (options.splits(s) and def < definitions.items.len and definitions.items[def].shndx == sec_index) {
+                const first = def;
+                while (def < definitions.items.len and definitions.items[def].shndx == sec_index) def += 1;
+                std.mem.sort(E.Rela, relocs.items, {}, relocationLess);
+                try splitSection(arena, w, object, s, name, definitions.items[first..def], relocs.items, refs, &data_by_name);
+                continue;
+            }
+            try sectionDirective(w, name, "", s, s.type == .NOBITS);
             try w.print(prefix ++ "{d}:\n", .{sec_index});
             var offset: usize = 0;
             while (true) {
@@ -212,33 +346,50 @@ pub fn write(a: std.mem.Allocator, object: []const u8, lines: []const []const u8
                 } else try payload(w, try part(object, s.offset + offset, end - offset));
                 offset = end;
                 if (sym) |v| {
-                    const name = try nameAt(strtab, v.name);
-                    try w.print("{s}:\n.size {s},{d}\n", .{ name, name, v.size });
+                    const symbol_name = try nameAt(strtab, v.name);
+                    try w.print("{s}:\n.size {s},{d}\n", .{ symbol_name, symbol_name, v.size });
                     def += 1;
                 } else break;
             }
-            for (sections) |rs| {
-                if (rs.type != .RELA or rs.info != sec_index) continue;
-                for (try records(E.Rela, try part(object, rs.offset, rs.size))) |r| {
-                    const kind: elf.R_X86_64 = @fromBackingInt(r.info.type);
-                    switch (kind) {
-                        .@"64", .PC32, .PLT32, .GOTPCREL, .@"32", .@"32S", .TPOFF32, .GOTTPOFF, .TLSGD, .GOTPCRELX, .REX_GOTPCRELX => {},
-                        else => return error.UnsupportedGnuAssemblyRelocation,
-                    }
-                    const target = symbols[r.info.sym];
-                    try w.print(".reloc " ++ prefix ++ "{d}+{d},R_X86_64_{s},", .{ sec_index, r.offset, @tagName(kind) });
-                    if (target.info.type == .SECTION)
-                        try w.print(prefix ++ "{d}", .{target.shndx})
-                    else
-                        try w.writeAll(try safeName(try nameAt(strtab, target.name)));
-                    if (r.addend >= 0) try w.writeByte('+');
-                    try w.print("{d}\n", .{r.addend});
-                }
-            }
+            const anchor = try std.fmt.allocPrint(arena, prefix ++ "{d}", .{sec_index});
+            for (relocs.items) |r| try refs.write(w, r, anchor, 0);
         },
         else => return error.UnsupportedGnuAssemblySection,
     };
     if (def != definitions.items.len) return error.UnsupportedGnuAssemblySection;
+}
+
+/// The CU's address range can become discontiguous when the linker collects
+/// or reorders text sections. Anchor every subprogram, line sequence and
+/// ranges entry to the section that contains its actual machine code.
+pub fn writeSplitDebug(a: std.mem.Allocator, metadata: []const []const u8, functions: []const machine.MachineFunction, w: *W) !void {
+    var pool = std.heap.ArenaAllocator.init(a);
+    defer pool.deinit();
+    const arena = pool.allocator();
+    const dw = try dwarf_lines.buildDiscontiguous(arena, metadata, functions);
+    const names = try arena.alloc([]const u8, functions.len);
+    try w.writeAll(".section .debug_ranges,\"\",@progbits\n" ++ prefix ++ "ranges:\n");
+    for (functions, names) |function, *name| {
+        name.* = try decodedName(arena, function.name);
+        // A base-selection entry lets the linker discard any individual
+        // function without turning its range into an early list terminator.
+        try w.print(".quad -1," ++ prefix ++ "def_{s}\n.quad 0," ++ prefix ++ "end_{s}-" ++ prefix ++ "def_{s}\n", .{ name.*, name.*, name.* });
+    }
+    try w.writeAll(".quad 0,0\n");
+    try w.writeAll(".section .debug_abbrev,\"\",@progbits\n" ++ prefix ++ "abbrev:\n");
+    try payload(w, dw.abbrev);
+    for ([_][]const u8{ "info", "line" }, [_][]const u8{ dw.info, dw.line }, [_][]const u8{ dw.rela_info, dw.rela_line }) |name, data, relocations| {
+        try w.print(".section .debug_{s},\"\",@progbits\n" ++ prefix ++ "{s}:\n", .{ name, name });
+        try payload(w, data);
+        for (try records(E.Rela, relocations)) |r| {
+            const target: dwarf_lines.SectionSymbol = @fromBackingInt(@intCast(r.info.sym));
+            const kind = if (target == .text) "64" else "32";
+            try w.print(".reloc " ++ prefix ++ "{s}+{d},R_X86_64_{s}," ++ prefix, .{ name, r.offset, kind });
+            if (target == .text) {
+                try w.print("def_{s}\n", .{names[@intCast(r.addend)]});
+            } else try w.print("{s}\n", .{@tagName(target)});
+        }
+    }
 }
 
 test "file-scope assembly keeps quoted punctuation and checks directives after labels and semicolons" {

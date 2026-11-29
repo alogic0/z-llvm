@@ -19,7 +19,7 @@ pub const Payloads = struct {
 };
 
 // ELF places these local section symbols in this order after the null symbol.
-pub const SectionSymbol = enum(u32) { text = 1, abbrev = 2, line = 3 };
+pub const SectionSymbol = enum(u32) { text = 1, abbrev = 2, line = 3, ranges = 4 };
 
 const File = struct { name: []const u8, directory: []const u8 };
 const Location = struct { file: usize, line: u32, column: u32 };
@@ -148,20 +148,20 @@ fn string(arena: Allocator, text: []const u8) ![]const u8 {
     return bytes.items;
 }
 
-const abbrev_bytes = [_]u8{
-    // Compilation unit with children followed by zero or more subprograms.
-    1,                D.TAG.compile_unit, 1,
-    D.AT.name,        D.FORM.string,      D.AT.comp_dir,
-    D.FORM.string,    D.AT.language,      D.FORM.data2,
-    D.AT.stmt_list,   D.FORM.sec_offset,  D.AT.low_pc,
-    D.FORM.addr,      D.AT.high_pc,       D.FORM.data8,
-    0,                0,                  2,
-    D.TAG.subprogram, 0,                  D.AT.name,
-    D.FORM.string,    D.AT.decl_file,     D.FORM.udata,
-    D.AT.decl_line,   D.FORM.udata,       D.AT.low_pc,
-    D.FORM.addr,      D.AT.high_pc,       D.FORM.data8,
-    0,                0,                  0,
+const cu_header = [_]u8{
+    1,             D.TAG.compile_unit, 1,              D.AT.name,         D.FORM.string, D.AT.comp_dir, D.FORM.string,
+    D.AT.language, D.FORM.data2,       D.AT.stmt_list, D.FORM.sec_offset,
 };
+const cu_children = [_]u8{
+    0,                0,              2,
+    D.TAG.subprogram, 0,              D.AT.name,
+    D.FORM.string,    D.AT.decl_file, D.FORM.udata,
+    D.AT.decl_line,   D.FORM.udata,   D.AT.low_pc,
+    D.FORM.addr,      D.AT.high_pc,   D.FORM.data8,
+    0,                0,              0,
+};
+const abbrev_bytes = cu_header ++ [_]u8{ D.AT.low_pc, D.FORM.addr, D.AT.high_pc, D.FORM.data8 } ++ cu_children;
+const split_abbrev_bytes = cu_header ++ [_]u8{ D.AT.ranges, D.FORM.sec_offset } ++ cu_children;
 
 fn relocation(writer: *Writer, offset: usize, symbol: SectionSymbol, addend: u64) !void {
     const kind: u32 = if (symbol == .text) 1 else 10; // R_X86_64_64 or R_X86_64_32
@@ -236,6 +236,16 @@ const State = struct {
 };
 
 pub fn build(arena: Allocator, records: []const []const u8, functions: []const machine.MachineFunction, offsets: []const u64, text_len: u64) !Payloads {
+    return buildUnit(arena, records, functions, offsets, text_len);
+}
+
+/// In a split unit the text relocation addend identifies a function by index.
+/// The assembler writer resolves it against that function's local start label.
+pub fn buildDiscontiguous(arena: Allocator, records: []const []const u8, functions: []const machine.MachineFunction) !Payloads {
+    return buildUnit(arena, records, functions, null, 0);
+}
+
+fn buildUnit(arena: Allocator, records: []const []const u8, functions: []const machine.MachineFunction, offsets: ?[]const u64, text_len: u64) !Payloads {
     var index = try Index.init(arena, records);
     const main_file = index.files.get(index.main_file).?;
     var info: Writer.Allocating = .init(arena);
@@ -255,10 +265,16 @@ pub fn build(arena: Allocator, records: []const []const u8, functions: []const m
     try iw.writeInt(u16, index.language, .little);
     try relocation(&rela_info.writer, iw.end, .line, 0);
     try iw.writeInt(u32, 0, .little);
-    try relocation(&rela_info.writer, iw.end, .text, 0);
-    try iw.writeInt(u64, 0, .little);
-    try iw.writeInt(u64, text_len, .little);
-    for (functions, offsets) |func, offset| {
+    if (offsets != null) {
+        try relocation(&rela_info.writer, iw.end, .text, 0);
+        try iw.writeInt(u64, 0, .little);
+        try iw.writeInt(u64, text_len, .little);
+    } else {
+        try relocation(&rela_info.writer, iw.end, .ranges, 0);
+        try iw.writeInt(u32, 0, .little);
+    }
+    for (functions, 0..) |func, index_in_unit| {
+        const offset = if (offsets) |values| values[index_in_unit] else index_in_unit;
         const subprogram = func.source_map.subprogram orelse return error.MissingDebugSubprogram;
         for (func.source_map.rows.items) |row| {
             if (row.location != null) break;
@@ -299,7 +315,10 @@ pub fn build(arena: Allocator, records: []const []const u8, functions: []const m
     try iw.writeByte(0); // End of CU children.
     try lengthField(info.written(), 0);
     try lengthField(line.written(), 0);
-    return .{ .abbrev = &abbrev_bytes, .info = info.written(), .line = line.written(), .rela_info = rela_info.written(), .rela_line = rela_line.written() };
+    // For discontiguous code the CU describes a range list, and each
+    // subprogram and line program still describes exactly one function.
+    const abbrev: []const u8 = if (offsets != null) &abbrev_bytes else &split_abbrev_bytes;
+    return .{ .abbrev = abbrev, .info = info.written(), .line = line.written(), .rela_info = rela_info.written(), .rela_line = rela_line.written() };
 }
 
 test "DWARF4 resolves selected x86 instructions to their original C statement and return" {
