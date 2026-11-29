@@ -500,6 +500,30 @@ test "mem2reg promotes single-block stack slot" {
     try std.testing.expectEqualStrings(expected, output.writer.buffered());
 }
 
+test "mem2reg and sroa replace a promoted pointer used as an indirect callee" {
+    const input =
+        \\define i64 @run(ptr %fn, i64 %arg) {
+        \\entry:
+        \\  %slot = alloca ptr
+        \\  store ptr %fn, ptr %slot
+        \\  %fp = load ptr, ptr %slot
+        \\  %answer = call i64 %fp(i64 %arg)
+        \\  ret i64 %answer
+        \\}
+    ;
+    for ([_]pass_manager.ModulePass{ mem2reg.pass, sroa.pass }) |pass| {
+        var module = try ir.Module.parse(std.testing.allocator, input);
+        defer module.deinit();
+        var context: pass_manager.Context = .{ .allocator = std.testing.allocator };
+        try std.testing.expectEqual(pass_manager.PassResult.changed, try pass.run(&module, &context));
+        try module.verify();
+        var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer output.deinit();
+        try module.print(&output.writer);
+        try std.testing.expect(std.mem.indexOf(u8, output.writer.buffered(), "call i64 %fn(i64 %arg)") != null);
+    }
+}
+
 test "mem2reg replaces uninitialized stack loads with undef" {
     const input =
         \\define i32 @promote_undef() {
