@@ -29,7 +29,7 @@ pub fn lowerSqrt(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
 }
 
 pub fn lowerFpBinary(selector: *ComposedBlockSelector, result: ?[]const u8, binary: ir.BinaryInst) !?Diagnostic {
-    if (binary.abi_x87_operands) {
+    if (binary.abi_x87_operands != .none) {
         if (!binary.ty.eql(.{ .int = 128 })) return .{ .unsupported_type = "extended80-arithmetic-carrier" };
         return @import("extended80_arithmetic.zig").lower(selector, result, binary.lhs, binary.rhs, switch (binary.op) {
             .fadd => .add,

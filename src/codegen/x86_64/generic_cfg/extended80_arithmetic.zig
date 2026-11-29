@@ -94,3 +94,25 @@ test "floating extended arithmetic verifier rejects incomplete operand stacks" {
     try output.instructions.appendSlice(std.testing.allocator, &.{ .i80_rax_rdx_st0, .i80_rax_rdx_st0, .{ .x87_binary_pop = .div }, .x87_st0_i80_rax_rdx, .ret });
     try verifier.verify(output);
 }
+
+test "constrained extended subtraction preserves operand order and rejects static rounding" {
+    const testlib = @import("std").testing;
+    const input =
+        \\declare x86_fp80 @llvm.experimental.constrained.fsub.f80(x86_fp80, x86_fp80, metadata, metadata)
+        \\define x86_fp80 @subtract(x86_fp80 %a, x86_fp80 %b) strictfp {
+        \\entry:
+        \\  %r = call x86_fp80 @llvm.experimental.constrained.fsub.f80(x86_fp80 %a, x86_fp80 %b, metadata !"round.dynamic", metadata !"fpexcept.maytrap")
+        \\  ret x86_fp80 %r
+        \\}
+    ;
+    var module = try ir.Module.parse(testlib.allocator, input);
+    defer module.deinit();
+    try module.verify();
+    var call = module.functions.items[0].blocks.items[0].instructions.items[0].kind.call;
+    const binop = (try @import("constrained_fp.zig").extendedBinary(call)).?;
+    try testlib.expectEqual(ir.BinaryOp.fsub, binop.op);
+    try testlib.expectEqualSlices(u8, "a", binop.lhs.named);
+    try testlib.expectEqualSlices(u8, "b", binop.rhs.named);
+    call.args.items[2].value = .{ .named = "!\"round.tonearest\"" };
+    try testlib.expectError(error.UnsupportedConstrainedFpRounding, @import("constrained_fp.zig").extendedBinary(call));
+}

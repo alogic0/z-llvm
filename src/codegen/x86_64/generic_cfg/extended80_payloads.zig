@@ -8,6 +8,7 @@ const helpers = @import("composed_helpers.zig");
 const Candidate = @import("rewrite_candidate.zig").Candidate;
 const forms = @import("scalar_forms.zig");
 const sysv = @import("../sysv_abi.zig");
+const constrained_fp = @import("constrained_fp.zig");
 const carrier: ir.Type = .{ .int = 80 };
 const home: ir.Type = .{ .int = 128 };
 
@@ -57,7 +58,23 @@ fn advisory(attrs: ?[]const u8) bool {
     return attrs == null or std.mem.eql(u8, std.mem.trim(u8, attrs.?, " \t"), "noundef");
 }
 
-fn callForm(call: ir.CallInst) bool {
+fn supportedReturnPrefix(attrs: ?[]const u8) bool {
+    // The IR parser retains ELF preemption in the function header prefix.
+    // Neither dso_local nor noundef changes the physical ST0 return.
+    var words = std.mem.tokenizeAny(u8, attrs orelse return true, " \t");
+    while (words.next()) |word| {
+        if (!std.mem.eql(u8, word, "dso_local") and !std.mem.eql(u8, word, "noundef")) return false;
+    }
+    return true;
+}
+
+fn callForm(call: ir.CallInst) !bool {
+    if (constrained_fp.isIntrinsic(call.callee)) {
+        const op = (try constrained_fp.extendedBinary(call)) orelse return false;
+        _ = value(op.lhs) catch return false;
+        _ = value(op.rhs) catch return false;
+        return true;
+    }
     if (ir.identifiers.eql(call.callee, "llvm.sqrt.f80"))
         return @import("extended_math_intrinsics.zig").ordinaryOperation(call, .x86_fp80, 80, true) != null;
     if (!helpers.isDefaultOrFastcc(call.calling_conv) or call.callee_value != null or
@@ -96,7 +113,7 @@ fn touches(inst: ir.Instruction) bool {
     return found;
 }
 
-fn eligible(function: ir.Function, context: ?*const machine.ReadOnlyModuleContext) bool {
+fn eligible(function: ir.Function, context: ?*const machine.ReadOnlyModuleContext) !bool {
     if (!helpers.isDefaultOrFastcc(function.calling_conv)) return false;
     if (function.ret_ty == .x86_fp80 and function.blocks.items.len == 1) {
         const block = function.blocks.items[0];
@@ -104,7 +121,7 @@ fn eligible(function: ir.Function, context: ?*const machine.ReadOnlyModuleContex
             (@import("../air_patterns_fp.zig").matchesExtendedNegReturn(function, block, term.ret, .x86_fp80) catch return false)) return false;
     }
     var found = function.ret_ty == .x86_fp80;
-    if (found) if (function.ret_attrs) |attrs| if (!std.mem.eql(u8, std.mem.trim(u8, attrs, " \t"), "noundef")) return false;
+    if (found and !supportedReturnPrefix(function.ret_attrs)) return false;
     for (function.params.items) |param| if (param.ty == .x86_fp80) {
         if (param.attrs) |attrs| if (!std.mem.eql(u8, std.mem.trim(u8, attrs, " \t"), "noundef")) return false;
         found = true;
@@ -171,7 +188,7 @@ fn eligible(function: ir.Function, context: ?*const machine.ReadOnlyModuleContex
                 found = true;
             },
             .call => |call| if (touches(inst)) {
-                if (!callForm(call)) return false;
+                if (!try callForm(call)) return false;
                 found = true;
             },
             else => if (touches(inst)) return false,
@@ -184,12 +201,14 @@ fn eligible(function: ir.Function, context: ?*const machine.ReadOnlyModuleContex
 }
 
 pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*const machine.ReadOnlyModuleContext) !?ir.Function {
-    if (!eligible(function, context)) return null;
+    if (!try eligible(function, context)) return null;
     var candidate = Candidate.init(allocator, function);
     var serial: forms.TemporaryNames = .{};
     defer serial.deinit(allocator);
     if (function.ret_ty == .x86_fp80) {
         candidate.result.ret_ty = carrier;
+        // The object writer uses the original function for symbol properties.
+        candidate.result.ret_attrs = null;
         candidate.started = true;
     }
     for (function.params.items) |param| if (param.ty == .x86_fp80) {
@@ -205,14 +224,20 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
         var block = original;
         block.instructions = .empty;
         for (original.instructions.items, 0..) |inst, instruction_index| {
-            if (!inst.removed and inst.kind == .binary and inst.kind.binary.ty == .x86_fp80) {
+            const arithmetic = if (inst.removed) null else switch (inst.kind) {
+                .binary => |binary| if (binary.ty == .x86_fp80) binary else null,
+                .call => |call| try constrained_fp.extendedBinary(call),
+                else => null,
+            };
+            if (arithmetic) |binary| {
                 try candidate.begin(&block, block_index, instruction_index);
                 const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial };
                 var copy = inst;
+                copy.kind = .{ .binary = binary };
                 copy.kind.binary.ty = home;
-                copy.kind.binary.abi_x87_operands = true;
-                copy.kind.binary.lhs = try b.returnValue(inst.kind.binary.lhs);
-                copy.kind.binary.rhs = try b.returnValue(inst.kind.binary.rhs);
+                copy.kind.binary.abi_x87_operands = if (inst.kind == .call) .constrained else .ordinary;
+                copy.kind.binary.lhs = try b.returnValue(binary.lhs);
+                copy.kind.binary.rhs = try b.returnValue(binary.rhs);
                 copy.metadata = null;
                 try block.instructions.append(allocator, copy);
                 continue;

@@ -8,7 +8,9 @@ const Entries = std.HashMap([]const u8, Entry, ir.identifiers.Context, std.hash_
 
 fn discardable(inst: ir.Instruction) bool {
     return switch (inst.kind) {
-        .binary => |binary| binary.ty.eql(pair),
+        // An x87 constrained operation uses the same 128-bit storage but
+        // can raise a floating-point exception even when its result is dead.
+        .binary => |binary| binary.ty.eql(pair) and binary.abi_x87_operands != .constrained,
         .cast => |cast| cast.from_ty.eql(pair) or cast.to_ty.eql(pair),
         else => false,
     };

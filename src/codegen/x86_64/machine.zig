@@ -824,6 +824,7 @@ pub const Instruction = union(enum) {
     syscall,
     pause,
     lock_or_zero_rsp,
+    hlt,
     /// Save or check the x86-64 Linux TLS stack guard at this RSP displacement.
     stack_guard_save: u32,
     stack_guard_check: u32,

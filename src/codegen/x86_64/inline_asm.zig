@@ -8,6 +8,7 @@ pub const Operation = union(enum) {
     compiler_barrier,
     spin_pause,
     locked_stack_barrier,
+    halt,
     linux_syscall: u3,
     read_thread_pointer,
     munmap_exit,
@@ -67,6 +68,7 @@ pub fn classify(call: ir.CallInst) ?Operation {
             if (std.mem.eql(u8, asm_value.template, "lock; orl $$0,(%rsp)") and
                 std.mem.eql(u8, asm_value.constraints, "~{memory}," ++ default_clobbers)) return .locked_stack_barrier;
             if (std.mem.eql(u8, asm_value.template, "pause")) return .spin_pause;
+            if (std.mem.eql(u8, asm_value.template, "hlt")) return .halt;
         }
         if (!asm_value.sideeffect and call.ret_ty.eql(.{ .int = 64 }) and call.args.items.len == 0 and
             std.mem.eql(u8, asm_value.template, runtime.tls_read) and
