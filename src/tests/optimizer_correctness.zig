@@ -437,7 +437,8 @@ test "mem2reg supplies PHI values on edges from unreachable blocks" {
         \\}
     , "mem2reg");
     defer module.deinit();
-    const phi = module.functions.items[0].blocks.items[4].instructions.items[0].kind.phi;
+    const f = module.functions.items[0];
+    const phi = f.blocks.items[f.blockIndex("join").?].instructions.items[0].kind.phi;
     try std.testing.expectEqual(4, phi.incoming.items.len);
 }
 
