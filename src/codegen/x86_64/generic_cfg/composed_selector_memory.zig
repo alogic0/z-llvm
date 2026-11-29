@@ -105,6 +105,11 @@ pub fn lowerAlloca(selector: *ComposedBlockSelector, result: ?[]const u8, alloca
 pub fn lowerLoad(selector: *ComposedBlockSelector, result: ?[]const u8, load: ir.LoadInst) !?Diagnostic {
     const result_name = result orelse return .{ .unsupported_value = "composed-block-missing-result" };
     if (load.attrs.is_volatile and (load.ty_addrspace != null or load.ptr_addrspace != null)) return .{ .no_emitter = "composed-block-load-barrier" };
+    // Keep a volatile floating read as one scalar memory operation, even if
+    // other users could treat the address as a constant table.
+    if (load.attrs.is_volatile and !load.attrs.isAtomic() and load.attrs.syncscope == null) {
+        if (scalarFpBits(load.ty)) |bits| return lowerLoadFp(selector, result_name, load, bits);
+    }
     if (!@import("composed_selector_atomic.zig").supportedMemoryAccess(load.ty, load.attrs)) return .{ .no_emitter = "composed-block-load-barrier" };
     if (load.attrs.atomic_ordering) |ordering| {
         if (!std.mem.eql(u8, ordering, "acquire") and
@@ -133,13 +138,13 @@ pub fn lowerLoad(selector: *ComposedBlockSelector, result: ?[]const u8, load: ir
         if (load.ptr_addrspace != null or load.ty_addrspace != null or load.attrs.isAtomic())
             return .{ .no_emitter = "composed-block-global-pointer-load-boundary" };
         const context = selector.module_context orelse return .{ .no_emitter = "composed-block-global-pointer-load-context" };
-        const global = context.findGlobal(load.ptr.named) orelse return .{ .no_emitter = "composed-block-global-pointer-load-symbol" };
-        if (global.ty != .ptr) return .{ .no_emitter = "composed-block-global-pointer-load-type" };
-        if (global.address_attrs) |attrs| {
+        const address = context.dataAddress(load.ptr.named) orelse return .{ .no_emitter = "composed-block-global-pointer-load-symbol" };
+        if (address.global.ty != .ptr) return .{ .no_emitter = "composed-block-global-pointer-load-type" };
+        if (address.global.address_attrs) |attrs| {
             if (std.mem.indexOf(u8, attrs, "thread_local") != null or std.mem.indexOf(u8, attrs, "addrspace") != null)
                 return .{ .no_emitter = "composed-block-global-pointer-load-boundary" };
         }
-        return selector_state.defineGlobalPointerLoad(selector, result_name, global.name, .memory);
+        return selector_state.defineGlobalPointerLoad(selector, result_name, address.symbol, .memory);
     }
     const is_ptr = load.ty.eql(.ptr);
     const valid_int = if (int_bits) |b| (b >= 1 and b <= 8) or b == 16 or b == 32 or b == 64 or b == 128 else false;
