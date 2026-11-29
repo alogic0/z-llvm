@@ -372,6 +372,7 @@ pub fn materializeFpValue(selector: *ComposedBlockSelector, value: ir.Value, dst
 
 pub fn lowerFcmp(selector: *ComposedBlockSelector, result: ?[]const u8, fcmp: ir.FcmpInst) !?Diagnostic {
     const result_name = result orelse return .{ .unsupported_value = "composed-block-missing-result" };
+    if (fcmp.abi_x87_comparison != .none) return @import("extended80_conversions.zig").compare(selector, result_name, fcmp);
     if (halfOeqZeroSource(fcmp)) |source_value| return lowerHalfOeqZero(selector, result_name, source_value);
     if (fcmp.operand_ty == .half) return lowerHalfFcmp(selector, result_name, fcmp);
     const bits = fpBits(fcmp.operand_ty) orelse return .{ .no_emitter = "composed-block-fcmp-type" };
@@ -477,6 +478,7 @@ fn lowerHalfFcmp(selector: *ComposedBlockSelector, result_name: []const u8, fcmp
 
 pub fn lowerFpCast(selector: *ComposedBlockSelector, result: ?[]const u8, cast: ir.CastInst) !?Diagnostic {
     const result_name = result orelse return .{ .unsupported_value = "composed-block-missing-result" };
+    if (cast.abi_x87_conversion) return @import("extended80_conversions.zig").castValue(selector, result_name, cast);
     return switch (cast.op) {
         .fpext => if (cast.from_ty == .float and cast.to_ty == .double)
             lowerScalarFpCast(selector, result_name, cast, 32, 64)

@@ -176,6 +176,7 @@ pub fn prepareStackFrameWithLiveness(selector: *ComposedBlockSelector, function:
             if (instruction.kind == .call and sysv_abi.callHasScalarSseType(instruction.kind.call)) saw_scalar_sse_call = true;
             if (instruction.kind == .cast) {
                 const cast = instruction.kind.cast;
+                if (cast.abi_x87_conversion) saw_pair_intrinsic = true;
                 if ((cast.op == .fpext and cast.from_ty == .half and (cast.to_ty == .float or cast.to_ty == .double)) or
                     (cast.op == .fptrunc and cast.from_ty == .float and cast.to_ty == .half)) saw_scalar_sse_call = true;
             }

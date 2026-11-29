@@ -1509,6 +1509,11 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .fneg_x86_fp80_stack8_st0 => try writer.writeAll("\tfldt 8(%rsp)\n\tfchs\n"),
             .i80_rax_rdx_st0 => try writer.writeAll("\tpushq %rdx\n\tpushq %rax\n\tfldt (%rsp)\n\taddq $16, %rsp\n"),
             .x87_st0_i80_rax_rdx => try writer.writeAll("\tpushq $0\n\tpushq $0\n\tfstpt (%rsp)\n\tpopq %rax\n\tpopq %rdx\n"),
+            .x87_store_tbyte_rcx => try writer.writeAll("\tfstpt (%rcx)\n"),
+            .x87_load_eax_i32 => try writer.writeAll("\tpushq %rax\n\tfildl (%rsp)\n\tleaq 8(%rsp), %rsp\n"),
+            .x87_compare_pop2 => |mode| try writer.print("\t{s} %st(1), %st\n\tfstp %st(0)\n", .{if (mode == .quiet) "fucomip" else "fcomip"}),
+            .x87_load_xmm0 => |width| try writer.print("\tpushq $0\n\tmov{s} %xmm0, (%rsp)\n\tfld{s} (%rsp)\n\tleaq 8(%rsp), %rsp\n", .{ if (width == .double) "sd" else "ss", if (width == .double) "l" else "s" }),
+            .x87_store_xmm0 => |width| try writer.print("\tpushq $0\n\tfstp{s} (%rsp)\n\tmov{s} (%rsp), %xmm0\n\tleaq 8(%rsp), %rsp\n", .{ if (width == .double) "l" else "s", if (width == .double) "sd" else "ss" }),
             .x87_binary_pop => |op| try writer.print("\t{s} %st, %st(1)\n", .{switch (op) {
                 .add => "faddp",
                 .sub => "fsubrp",

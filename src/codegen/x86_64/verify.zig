@@ -342,6 +342,11 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
         .i80_rax_rdx_st0,
         .x87_st0_i80_rax_rdx,
         .x87_binary_pop,
+        .x87_compare_pop2,
+        .x87_store_tbyte_rcx,
+        .x87_load_eax_i32,
+        .x87_load_xmm0,
+        .x87_store_xmm0,
         .x87_sqrt_st0,
         .fneg_fp128_xmm0,
         .sub_rsp_8,
@@ -519,7 +524,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
         switch (instruction) {
             .i80_rax_rdx_st0 => {},
             .x87_st0_i80_rax_rdx => eax_defined = true,
-            .x87_binary_pop, .x87_sqrt_st0 => {},
+            .x87_binary_pop, .x87_sqrt_st0, .x87_compare_pop2, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_xmm0, .x87_store_xmm0 => {},
             .pause, .hlt, .lock_or_zero_rsp => {},
             .stack_guard_save, .stack_guard_check => if (rsp_mod16 != 0) return error.UnalignedStackGuardFrame,
             .read_thread_pointer_rax, .linux_clone_trampoline, .linux_syscall, .register_snapshot_rdi, .cpuid_packed, .xgetbv_eax => eax_defined = true,
@@ -832,6 +837,7 @@ const ReturnDefinitions = struct {
 
 fn recordXmmDefinitions(instruction: machine_ir.Instruction, defined_bits: *[8]u16) void {
     switch (instruction) {
+        .x87_store_xmm0 => |width| defined_bits[0] = if (width == .single) 32 else 64,
         .sqrtss_xmm0 => defined_bits[0] = if (defined_bits[0] >= 32) 32 else 0,
         .sqrtsd_xmm0 => defined_bits[0] = if (defined_bits[0] >= 64) 64 else 0,
         .direct_call => |call| if (sysv_abi.isVector128AbiType(call.ret_ty)) {
@@ -1249,6 +1255,11 @@ fn hasLabel(function: MachineFunction, name: []const u8) bool {
         .i80_rax_rdx_st0,
         .x87_st0_i80_rax_rdx,
         .x87_binary_pop,
+        .x87_compare_pop2,
+        .x87_store_tbyte_rcx,
+        .x87_load_eax_i32,
+        .x87_load_xmm0,
+        .x87_store_xmm0,
         .x87_sqrt_st0,
         .fneg_fp128_xmm0,
         .sub_rsp_8,

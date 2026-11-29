@@ -130,6 +130,7 @@ pub fn isByteVector128(ty: ir.Type) bool {
 }
 
 fn inspectFcmp(fcmp: ir.FcmpInst) ?Diagnostic {
+    if (fcmp.abi_x87_comparison != .none and fcmp.operand_ty.eql(.{ .int = 128 })) return null;
     if (isPackedFp2(fcmp.operand_ty) or isPackedF32x4(fcmp.operand_ty)) {
         if (fcmp.predicate != .oeq or !isVectorOperand(fcmp.lhs, fcmp.operand_ty) or !isVectorOperand(fcmp.rhs, fcmp.operand_ty)) {
             return .{ .unsupported_type = "fcmp" };
@@ -253,6 +254,12 @@ fn isVectorOperand(value: ir.Value, ty: ir.Type) bool {
 }
 
 fn inspectCast(cast: ir.CastInst) ?Diagnostic {
+    if (cast.abi_x87_conversion) {
+        if (cast.op == .sitofp and cast.from_ty.eql(.{ .int = 32 }) and cast.to_ty.eql(.{ .int = 128 })) return null;
+        if (cast.op == .fpext and (cast.from_ty == .float or cast.from_ty == .double) and cast.to_ty.eql(.{ .int = 128 })) return null;
+        if (cast.op == .fptrunc and (cast.to_ty == .float or cast.to_ty == .double) and cast.from_ty.eql(.{ .int = 128 })) return null;
+        return .{ .unsupported_type = "x87-conversion" };
+    }
     if (isPackedFpWidthCast(cast)) return null;
     if (cast.op == .bitcast and sysv_abi.isVector128AbiType(cast.from_ty) and sysv_abi.isVector128AbiType(cast.to_ty)) return null;
     if (cast.op == .bitcast and isMask4(cast.from_ty) and cast.to_ty.eql(.{ .int = 4 })) return null;

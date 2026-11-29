@@ -521,6 +521,7 @@ pub const BinaryInst = struct {
 };
 
 pub const CastInst = struct {
+    abi_x87_conversion: bool = false,
     op: CastOp,
     flags: CastFlags = .{},
     from_ty: Type,
@@ -599,6 +600,7 @@ pub const FcmpPredicate = enum {
 };
 
 pub const FcmpInst = struct {
+    abi_x87_comparison: enum { none, quiet, signaling } = .none,
     fp_flags: FastMathFlags = .{},
     predicate: FcmpPredicate,
     operand_ty: Type,
@@ -665,6 +667,7 @@ pub const LoadInst = struct {
 };
 
 pub const StoreInst = struct {
+    abi_x87_volatile_store: bool = false,
     ty: Type,
     ty_addrspace: ?[]const u8 = null,
     value: Value,

@@ -70,9 +70,10 @@ fn supportedReturnPrefix(attrs: ?[]const u8) bool {
 
 fn callForm(call: ir.CallInst) !bool {
     if (constrained_fp.isIntrinsic(call.callee)) {
-        const op = (try constrained_fp.extendedBinary(call)) orelse return false;
-        _ = value(op.lhs) catch return false;
-        _ = value(op.rhs) catch return false;
+        _ = (try constrained_fp.extendedOperation(call)) orelse return false;
+        for (call.args.items) |arg| if (arg.ty == .x86_fp80) {
+            _ = value(arg.value) catch return false;
+        };
         return true;
     }
     if (ir.identifiers.eql(call.callee, "llvm.sqrt.f80"))
@@ -160,7 +161,9 @@ fn eligible(function: ir.Function, context: ?*const machine.ReadOnlyModuleContex
                 found = true;
             },
             .store => |s| if (s.ty == .x86_fp80) {
-                if (!ordinary(s)) return false;
+                const plain_volatile = s.attrs.is_volatile and !s.attrs.isAtomic() and s.attrs.syncscope == null and
+                    s.ty_addrspace == null and s.ptr_addrspace == null;
+                if (!ordinary(s) and !plain_volatile) return false;
                 _ = value(s.value) catch return false;
                 found = true;
             },
@@ -223,19 +226,19 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
     for (function.blocks.items, 0..) |original, block_index| {
         var block = original;
         block.instructions = .empty;
-        for (original.instructions.items, 0..) |inst, instruction_index| {
-            const arithmetic = if (inst.removed) null else switch (inst.kind) {
-                .binary => |binary| if (binary.ty == .x86_fp80) binary else null,
-                .call => |call| try constrained_fp.extendedBinary(call),
-                else => null,
-            };
+        for (original.instructions.items, 0..) |source, instruction_index| {
+            var inst = source;
+            if (!inst.removed and inst.kind == .call) {
+                if (try constrained_fp.extendedOperation(inst.kind.call)) |operation| inst.kind = operation;
+            }
+            const arithmetic = if (!inst.removed and inst.kind == .binary and inst.kind.binary.ty == .x86_fp80) inst.kind.binary else null;
             if (arithmetic) |binary| {
                 try candidate.begin(&block, block_index, instruction_index);
                 const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial };
                 var copy = inst;
                 copy.kind = .{ .binary = binary };
                 copy.kind.binary.ty = home;
-                copy.kind.binary.abi_x87_operands = if (inst.kind == .call) .constrained else .ordinary;
+                copy.kind.binary.abi_x87_operands = if (source.kind == .call) .constrained else .ordinary;
                 copy.kind.binary.lhs = try b.returnValue(binary.lhs);
                 copy.kind.binary.rhs = try b.returnValue(binary.rhs);
                 copy.metadata = null;
@@ -247,7 +250,13 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                 const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial };
                 const lhs = try b.returnValue(inst.kind.fcmp.lhs);
                 const rhs = try b.returnValue(inst.kind.fcmp.rhs);
-                try @import("extended80_comparisons.zig").emit(allocator, function, &block, &serial, inst, lhs, rhs);
+                if (inst.kind.fcmp.abi_x87_comparison != .none) {
+                    inst.kind.fcmp.operand_ty = home;
+                    inst.kind.fcmp.lhs = lhs;
+                    inst.kind.fcmp.rhs = rhs;
+                    inst.metadata = null;
+                    try block.instructions.append(allocator, inst);
+                } else try @import("extended80_comparisons.zig").emit(allocator, function, &block, &serial, inst, lhs, rhs);
                 continue;
             }
             var copy = inst;
@@ -266,12 +275,27 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                     changed = true;
                 },
                 .store => |s| if (s.ty == .x86_fp80) {
-                    copy.kind.store.ty = carrier;
-                    copy.kind.store.value = try value(s.value);
+                    if (s.attrs.is_volatile) {
+                        try candidate.begin(&block, block_index, instruction_index);
+                        const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial };
+                        copy.kind.store.abi_x87_volatile_store = true;
+                        copy.kind.store.ty = home;
+                        copy.kind.store.value = try b.returnValue(s.value);
+                    } else {
+                        copy.kind.store.ty = carrier;
+                        copy.kind.store.value = try value(s.value);
+                    }
                     changed = true;
                 },
                 .cast => |c| if (c.from_ty == .x86_fp80 or c.to_ty == .x86_fp80) {
-                    copy.kind = .{ .binary = .{ .op = .add, .ty = carrier, .lhs = if (c.from_ty == .x86_fp80) try value(c.value) else c.value, .rhs = .{ .int = 0 } } };
+                    if (c.abi_x87_conversion) {
+                        try candidate.begin(&block, block_index, instruction_index);
+                        const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial };
+                        if (c.from_ty == .x86_fp80) {
+                            copy.kind.cast.from_ty = home;
+                            copy.kind.cast.value = try b.returnValue(c.value);
+                        } else copy.kind.cast.to_ty = home;
+                    } else copy.kind = .{ .binary = .{ .op = .add, .ty = carrier, .lhs = if (c.from_ty == .x86_fp80) try value(c.value) else c.value, .rhs = .{ .int = 0 } } };
                     changed = true;
                 },
                 .freeze => |f| if (f.ty == .x86_fp80) {

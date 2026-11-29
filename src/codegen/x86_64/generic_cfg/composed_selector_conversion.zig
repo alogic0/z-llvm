@@ -16,6 +16,7 @@ pub fn isFpToSignedI32Cast(cast: ir.CastInst) bool {
 
 pub fn lowerIntToFpCast(selector: *ComposedBlockSelector, result: ?[]const u8, cast: ir.CastInst) !?Diagnostic {
     const result_name = result orelse return .{ .unsupported_value = "composed-block-missing-result" };
+    if (cast.abi_x87_conversion) return @import("extended80_conversions.zig").castValue(selector, result_name, cast);
     const from_bits = intBits(cast.from_ty) orelse return .{ .no_emitter = "composed-int-fp-from-type" };
     const to_half = cast.to_ty == .half;
     const to_bits: u16 = if (cast.to_ty == .half or cast.to_ty == .float) 32 else if (cast.to_ty == .double) 64 else return .{ .no_emitter = "composed-int-fp-to-type" };

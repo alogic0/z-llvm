@@ -6,9 +6,9 @@ const complex_x87 = @import("generic_cfg/complex_x87.zig");
 fn affected(function: machine.MachineFunction) bool {
     if (complex_x87.returnDepth(function.ret_ty) != 0) return true;
     for (function.instructions.items) |inst| switch (inst) {
-        .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0, .x87_st0_i80_rax_rdx, .x87_binary_pop, .x87_sqrt_st0 => return true,
         .direct_call => |call| if (complex_x87.returnDepth(call.ret_ty) != 0) return true,
         .indirect_call_rax => |ty| if (complex_x87.returnDepth(ty) != 0) return true,
+        .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0, .x87_st0_i80_rax_rdx, .x87_binary_pop, .x87_sqrt_st0, .x87_compare_pop2, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_xmm0, .x87_store_xmm0 => return true,
         else => {},
     };
     return false;
@@ -52,13 +52,17 @@ pub fn verify(function: machine.MachineFunction) !void {
         const index = flow.queue.items[cursor];
         var depth = flow.states[index].?;
         switch (function.instructions.items[index]) {
-            .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0 => {
+            .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0, .x87_load_eax_i32, .x87_load_xmm0 => {
                 if (depth == 8) return error.X87StackOverflow;
                 depth += 1;
             },
-            .x87_st0_i80_rax_rdx => {
+            .x87_st0_i80_rax_rdx, .x87_store_tbyte_rcx, .x87_store_xmm0 => {
                 if (depth == 0) return error.X87StackUnderflow;
                 depth -= 1;
+            },
+            .x87_compare_pop2 => {
+                if (depth < 2) return error.X87StackUnderflow;
+                depth -= 2;
             },
             .x87_binary_pop => {
                 if (depth < 2) return error.X87StackUnderflow;
