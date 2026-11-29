@@ -1155,7 +1155,7 @@ test "x86_64 SysV call planner assigns old-style indirect scalar calls" {
     const counts = try codegen.x86_64.sysvCallPlanCountsForTest(std.testing.allocator, module.functions.items[0], call);
     try std.testing.expectEqual(2, counts.gpr_args);
     try std.testing.expectEqual(0, counts.sse_args);
-    var machine = try codegen.x86_64.lowerFunction(std.testing.allocator, module.target_triple.?, module.functions.items[0]);
+    var machine = try codegen.x86_64.lowerFunctionWithOptions(std.testing.allocator, module.target_triple.?, module.functions.items[0], .{ .generic_cfg_selector = true });
     defer machine.deinit(std.testing.allocator);
     for (machine.instructions.items) |instruction| {
         if (instruction == .indirect_call_stack) return;
