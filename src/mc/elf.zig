@@ -476,6 +476,13 @@ fn appendReachableGlobals(
         }
     }
     for (functions) |function| for (function.instructions.items) |instruction| switch (instruction) {
+        .atomic_xadd_global_eax, .load_global_i32_eax, .store_eax_global_i32, .load_got_address_rax, .load_global_ptr_rax, .lea_global_rax, .lea_global_rdi, .lea_global_rsi, .lea_global_rdx => |symbol| {
+            // Complete emission already queued all globals. Subset emission must
+            // retain definitions accessed through direct RIP-relative operands too.
+            if (!context.emit_all_globals) {
+                if (context.dataAddress(symbol)) |address| try queue.append(allocator, address.symbol);
+            }
+        },
         .lea_global_arg64 => |address| {
             if (context.dataAddress(address.symbol)) |resolved| {
                 if ((try symbol_address.globalProperties(resolved.global)).tls) return error.SymbolAddressClassMismatch;
