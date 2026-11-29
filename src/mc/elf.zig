@@ -231,6 +231,15 @@ fn buildObjectWithOptionalModuleContext(
         sym.other = symbolOtherForVisibility(decl.visibility);
     };
 
+    // Relocations create ordinary undefined symbols on demand. Apply their
+    // declaration visibility without importing unrelated extern objects.
+    for (globals) |global| {
+        if (global.initializer != .none or global.address_attrs == null) continue;
+        const id = symbol_indices.get(global.name) orelse continue;
+        const sym = &symbols.items[id - 1];
+        if (sym.section_index == 0) sym.other = (try symbol_address.globalProperties(global)).visibility;
+    }
+
     var strtab: std.ArrayList(u8) = .empty;
     defer strtab.deinit(allocator);
     try strtab.append(allocator, 0);
