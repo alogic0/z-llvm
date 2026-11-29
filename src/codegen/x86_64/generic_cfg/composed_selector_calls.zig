@@ -603,7 +603,7 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
     const physical_return = if (call.complex_x87_action == .call_pair) @import("complex_x87.zig").pair_type else if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
     if (indirect_target) |frame| {
         if (selector.stack_frame_bytes == 0) return .{ .no_spill_envelope = "composed-block-indirect-frame" };
-        const displacement = std.math.add(u32, try frame.byteOffset(), pushed_bytes) catch return .{ .no_spill_envelope = "composed-block-indirect-offset" };
+        const displacement = std.math.add(u32, try frame.byteOffset(), if (selector.machine.has_dynamic_stack) 0 else pushed_bytes) catch return .{ .no_spill_envelope = "composed-block-indirect-offset" };
         try selector_state.emitEflagsInstruction(selector, .{ .indirect_call_stack = .{ .offset = displacement, .ret_ty = physical_return } }, .clobber);
     } else if (transaction != null)
         try selector_state.emitEflagsInstruction(selector, .{ .direct_call = .{ .symbol = call.callee, .ret_ty = physical_return } }, .clobber)
