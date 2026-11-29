@@ -1076,7 +1076,7 @@ test "composed selector keeps unsupported FP memory fail closed" {
     const volatile_diagnostic = (try selector_memory.lowerLoad(&selector, "loaded", .{
         .ty = .double,
         .ptr = .{ .named = "slot" },
-        .ptr_addrspace = 1,
+        .ptr_addrspace = "addrspace(1)",
         .attrs = .{ .is_volatile = true },
     })).?;
     try std.testing.expectEqualStrings("composed-block-load-barrier", volatile_diagnostic.no_emitter);
