@@ -1135,13 +1135,13 @@ test "x86_64 SysV call planner assigns promoted variadic doubles to SSE" {
     try std.testing.expectEqual(0, counts.stack_args);
 }
 
-test "x86_64 SysV call planner assigns indirect variadic scalar calls" {
+test "x86_64 SysV call planner assigns old-style indirect scalar calls" {
     const input =
         \\target triple = "x86_64-unknown-linux-gnu"
         \\
         \\define i32 @caller(ptr %fn, ptr %fmt) {
         \\entry:
-        \\  %r = call i32 (ptr, ...) %fn(ptr %fmt, i32 7)
+        \\  %r = call i32 (...) %fn(ptr %fmt, i32 7)
         \\  ret i32 %r
         \\}
         \\
@@ -1335,5 +1335,31 @@ test "x86_64 SysV call planner treats tail markers by ABI requirement" {
     try std.testing.expectError(
         abi_boundaries.Category.non_default_callconv.errorValue(),
         codegen.x86_64.lowerFunction(std.testing.allocator, indirect_callconv_module.target_triple.?, indirect_callconv_module.functions.items[0]),
+    );
+}
+test "x86_64 SysV call planner rejects fixed-prefix indirect variadic calls" {
+    const input =
+        \\target triple = "x86_64-unknown-linux-gnu"
+        \\
+        \\define i32 @caller(ptr %fn, ptr %fmt) {
+        \\entry:
+        \\  %r = call i32 (ptr, ...) %fn(ptr %fmt, i32 7)
+        \\  ret i32 %r
+        \\}
+        \\
+    ;
+    var module = try ir.Module.parse(std.testing.allocator, input);
+    defer module.deinit();
+    try module.verify();
+
+    const call = module.functions.items[0].blocks.items[0].instructions.items[0].kind.call;
+    try std.testing.expect(call.callee_value != null);
+    try std.testing.expectError(
+        abi_boundaries.Category.varargs.errorValue(),
+        codegen.x86_64.sysvCallPlanCountsForTest(std.testing.allocator, module.functions.items[0], call),
+    );
+    try std.testing.expectError(
+        abi_boundaries.Category.varargs.errorValue(),
+        codegen.x86_64.lowerFunction(std.testing.allocator, module.target_triple.?, module.functions.items[0]),
     );
 }
