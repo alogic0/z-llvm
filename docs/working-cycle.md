@@ -124,6 +124,19 @@ Do not choose docs-only work while clear implementation debt remains unless an
 explicit directive authorizes that documentation slice.
 Do not bundle unrelated goals into one commit.
 
+## Agent handoffs
+
+Send the assignment to the recipient’s thread ID. Include the scope, relevant
+plan or evidence, and the result you need back. For an ordinary handoff, use
+the thread messaging tool or `codex queue --thread "$thread_id" --message "$message"`.
+For live confirmation, use `zig-ws` on the Codex app-server socket to match
+the reply and follow events for that turn. [zig-ws handoff example](https://github.com/alogic0/zig-ws/blob/main/PLAN.md#codex-handoff-fixture)
+
+Report **queued** when you have a queue receipt and **turn accepted** when
+`turn/start` returns the matching turn ID. Report **work completed** after
+checking the final turn status and the requested result. If the connection
+drops before acknowledgment, check the target thread before resending.
+
 ## Inbox Wait
 
 When you would otherwise stop to wait for a decision — a blocker recorded,
@@ -143,9 +156,8 @@ an escalation raised, or no actionable goal — do not end immediately:
 4.  If the bound expires without a relevant entry, end normally — the stop
     state is already recorded and the next session resumes from it.
 
-Polling is read-only; never edit the inbox. The wait bound exists because
-an idle session cannot be woken after its turn ends — a stop after a
-bounded wait is normal, not a failure.
+Treat the worker inbox as read-only. A file change does not wake an idle session.
+After the wait expires, the next cycle resumes from the recorded stop state.
 
 ## Reference Policy
 

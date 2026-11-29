@@ -223,6 +223,13 @@ capture record. [Validation tools](validation_tools.md)
 
 ### Respect validation and storage ownership
 
+Use `jqz` directly for receipt queries and `zigrep` for IR and source searches.
+Write new validation and profiling drivers in Zig. The project runner uses
+`zig-process` for child processes and deadlines and `zig-test-support` for
+file-backed commands and reports. Shell can connect these tools. The Python
+migration and the shared library revisions are documented in the
+[validation guide](validation_tools.md) and [source ledger](../tools/vendor/README.md).
+
 Use the installed CLIs for inspection and the maintained Zig tools for
 validation. Produce validation evidence through `tools/run-validation`,
 using `--command` for scripts. Put reports under `ZLLVM_RUN_ROOT` and scratch

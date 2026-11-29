@@ -47,3 +47,4 @@ Before producing build, validation or profiling data, read
 
 Use [the working cycle](docs/working-cycle.md) and
 [validation tiers](docs/validation_tiers.md) for the rest of the development flow.
+When assigning work to another agent, follow [Agent handoffs](docs/working-cycle.md#agent-handoffs).
