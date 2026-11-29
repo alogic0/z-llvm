@@ -1,0 +1,212 @@
+//! Preserve LLVM's constrained calls as calls through IR optimization. The
+//! x86-64 selector emits the requested operation at the original instruction.
+const std = @import("std");
+const ir = @import("../../../ir.zig");
+const fp = @import("composed_selector_fp.zig");
+const convert = @import("composed_selector_conversion.zig");
+const state = @import("composed_selector_state.zig");
+const sysv = @import("../sysv_abi.zig");
+const Selector = @import("composed_selector_state_data.zig").ComposedBlockSelector;
+const Diagnostic = @import("inspection.zig").Diagnostic;
+const prefix = "llvm.experimental.constrained.";
+const Op = enum { fadd, fsub, fmul, fdiv, fptrunc, fpext, sitofp, uitofp, fptosi, fptoui, fcmp, fcmps };
+
+pub fn isIntrinsic(name: []const u8) bool {
+    return ir.identifiers.startsWith(name, prefix);
+}
+
+const Form = struct {
+    op: Op,
+    predicate: ?ir.FcmpPredicate = null,
+};
+fn scalar(ty: ir.Type) bool {
+    return ty == .float or ty == .double;
+}
+fn integer(ty: ir.Type) bool {
+    return ty == .int and (ty.int == 32 or ty.int == 64);
+}
+fn suffix(ty: ir.Type) []const u8 {
+    return switch (ty) {
+        .float => "f32",
+        .double => "f64",
+        .int => if (ty.int == 32) "i32" else "i64",
+        else => unreachable,
+    };
+}
+fn metadata(arg: ir.CallArg) ![]const u8 {
+    if (arg.ty != .metadata or arg.attrs != null or arg.value != .named) return error.InvalidConstrainedFpMetadata;
+    const name = arg.value.named;
+    if (!std.mem.startsWith(u8, name, "!\"") or !std.mem.endsWith(u8, name, "\"") or name.len < 4)
+        return error.InvalidConstrainedFpMetadata;
+    return name[2 .. name.len - 1];
+}
+fn decode(call: ir.CallInst) !Form {
+    if (call.callee_value != null or call.callee_function_ty != null or call.raw_args != null or call.inline_asm != null or
+        call.operand_bundle != null or (call.calling_conv != null and !std.mem.eql(u8, call.calling_conv.?, "ccc")))
+        return error.InvalidConstrainedFpSignature;
+    var envelope = call;
+    if (call.attrs) |attrs| if (std.mem.eql(u8, attrs, "strictfp")) {
+        envelope.attrs = null;
+    };
+    try sysv.rejectUnsupportedCallEnvelope(envelope);
+    const args = call.args.items;
+    if (args.len < 2) return error.InvalidConstrainedFpSignature;
+    const exceptions = try metadata(args[args.len - 1]);
+    if (!std.mem.eql(u8, exceptions, "fpexcept.strict") and !std.mem.eql(u8, exceptions, "fpexcept.maytrap") and !std.mem.eql(u8, exceptions, "fpexcept.ignore"))
+        return error.UnsupportedConstrainedFpExceptions;
+    // A canonical Builder emits unquoted intrinsic names. LLVM also permits
+    // quoted or escaped versions. Match numeric types before making a suffix.
+    const src = args[0].ty;
+    var spelling: [100]u8 = undefined;
+    inline for (@typeInfo(Op).@"enum".field_names) |op_name| {
+        const op: Op = @field(Op, op_name);
+        const compare = op == .fcmp or op == .fcmps;
+        const arithmetic = op == .fadd or op == .fsub or op == .fmul or op == .fdiv;
+        const input_count: usize = if (arithmetic or compare) 2 else 1;
+        const rounded = arithmetic or op == .sitofp or op == .uitofp or op == .fptrunc;
+        const valid = switch (op) {
+            .fadd, .fsub, .fmul, .fdiv => scalar(src) and call.ret_ty.eql(src),
+            .fcmp, .fcmps => scalar(src) and call.ret_ty.eql(.{ .int = 1 }),
+            .fpext => src == .float and call.ret_ty == .double,
+            .fptrunc => src == .double and call.ret_ty == .float,
+            .sitofp, .uitofp => integer(src) and scalar(call.ret_ty),
+            .fptosi, .fptoui => scalar(src) and integer(call.ret_ty),
+        };
+        if (valid) {
+            const name = if (arithmetic or compare)
+                std.fmt.bufPrint(&spelling, prefix ++ op_name ++ ".{s}", .{suffix(src)}) catch unreachable
+            else
+                std.fmt.bufPrint(&spelling, prefix ++ op_name ++ ".{s}.{s}", .{ suffix(call.ret_ty), suffix(src) }) catch unreachable;
+            if (ir.identifiers.eql(call.callee, name)) {
+                if (args.len != input_count + @as(usize, if (rounded or compare) 2 else 1)) return error.InvalidConstrainedFpSignature;
+                for (args[0..input_count]) |arg| {
+                    if (!arg.ty.eql(src) or arg.abi_split_integer or arg.abi_x87_memory) return error.InvalidConstrainedFpSignature;
+                    try sysv.rejectUnsupportedCallArgAttrs(arg);
+                }
+                if (rounded and !std.mem.eql(u8, try metadata(args[input_count]), "round.dynamic")) return error.UnsupportedConstrainedFpRounding;
+                return .{ .op = op, .predicate = if (compare) ir.FcmpPredicate.parse(try metadata(args[input_count])) orelse
+                    return error.UnsupportedConstrainedFpPredicate else null };
+            }
+        }
+    }
+    return error.UnsupportedConstrainedFpOperation;
+}
+
+pub fn inspect(call: ir.CallInst) ?Diagnostic {
+    _ = decode(call) catch |err| return .{ .unsupported_instruction = @errorName(err) };
+    return null;
+}
+
+test "constrained scalar intrinsic requires exact rounded operation and metadata" {
+    var args = [_]ir.CallArg{
+        .{ .ty = .double, .value = .{ .named = "x" } },
+        .{ .ty = .double, .value = .{ .named = "y" } },
+        .{ .ty = .metadata, .value = .{ .named = "!\"round.dynamic\"" } },
+        .{ .ty = .metadata, .value = .{ .named = "!\"fpexcept.strict\"" } },
+    };
+    var call: ir.CallInst = .{
+        .ret_ty = .double,
+        .callee = prefix ++ "fsub.f64",
+        .args = .fromOwnedSlice(&args),
+    };
+    try std.testing.expectEqual(Op.fsub, (try decode(call)).op);
+    call.callee = "\"\\6C" ++ "lvm.experimental.constrained.fcmp.f64\"";
+    try std.testing.expect(isIntrinsic(call.callee));
+    call.ret_ty = .{ .int = 1 };
+    args[2].value = .{ .named = "!\"olt\"" };
+    try std.testing.expectEqual(ir.FcmpPredicate.olt, (try decode(call)).predicate.?);
+    args[2].value = .{ .named = "!\"not-a-predicate\"" };
+    try std.testing.expectError(error.UnsupportedConstrainedFpPredicate, decode(call));
+    call.callee = prefix ++ "fsub.f64";
+    call.ret_ty = .double;
+    args[2].value = .{ .named = "!\"round.upward\"" };
+    try std.testing.expectError(error.UnsupportedConstrainedFpRounding, decode(call));
+    args[2].value = .{ .named = "!\"round.dynamic\"" };
+    args[3].value = .{ .named = "!\"unknown\"" };
+    try std.testing.expectError(error.UnsupportedConstrainedFpExceptions, decode(call));
+}
+pub fn lower(selector: *Selector, result: ?[]const u8, call: ir.CallInst) !?Diagnostic {
+    const form = decode(call) catch |err| return .{ .unsupported_instruction = @errorName(err) };
+    const name = result orelse return .{ .unsupported_value = "missing-constrained-fp-result" };
+    const a = call.args.items[0];
+    const bits: u16 = if (a.ty == .float) 32 else 64;
+    return switch (form.op) {
+        .fadd, .fsub, .fmul, .fdiv => fp.lowerScalarArithmetic(selector, name, .{
+            .op = switch (form.op) {
+                .fadd => .fadd,
+                .fsub => .fsub,
+                .fmul => .fmul,
+                .fdiv => .fdiv,
+                else => unreachable,
+            },
+            .ty = a.ty,
+            .lhs = a.value,
+            .rhs = call.args.items[1].value,
+        }, bits),
+        .fcmp, .fcmps => fp.lowerScalarCompare(selector, name, .{
+            .predicate = form.predicate.?,
+            .operand_ty = a.ty,
+            .lhs = a.value,
+            .rhs = call.args.items[1].value,
+        }, bits, if (form.op == .fcmps) .signaling else .quiet),
+        .sitofp, .uitofp => convert.lowerIntToFpCast(selector, name, .{
+            .op = if (form.op == .sitofp) .sitofp else .uitofp,
+            .value = a.value,
+            .from_ty = a.ty,
+            .to_ty = call.ret_ty,
+        }),
+        .fpext, .fptrunc => fp.lowerFpCast(selector, name, .{
+            .op = if (form.op == .fpext) .fpext else .fptrunc,
+            .value = a.value,
+            .from_ty = a.ty,
+            .to_ty = call.ret_ty,
+        }),
+        .fptosi, .fptoui => blk: {
+            const wide = call.ret_ty.int == 64;
+            var definition = try state.AccumulatorDefinitionTransaction.begin(selector);
+            defer definition.deinit();
+            if (try definition.prepare(.clobber, .scratch_preferred)) |diag| break :blk diag;
+            if (try fp.materializeFpValue(selector, a.value, .xmm0, bits)) |diag| break :blk diag;
+            try selector.machine.instructions.append(selector.allocator, if (wide or form.op == .fptoui)
+                .{ .cvtt_fp_xmm0_rax = .{ .double = bits == 64, .unsigned = form.op == .fptoui and wide } }
+            else if (bits == 64) .cvttsd2si_xmm0_eax else .cvttss2si_xmm0_eax);
+            if (!wide and form.op == .fptoui) try selector.machine.instructions.append(selector.allocator, .{ .and_eax_imm32 = -1 });
+            try definition.define(name, if (wide) .fullRax() else .zeroExtending(32));
+            try definition.commit();
+            break :blk null;
+        },
+    };
+}
+
+test "constrained scalar keeps a discarded division before a signaling comparison" {
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\declare double @llvm.experimental.constrained.fdiv.f64(double, double, metadata, metadata)
+        \\declare i1 @llvm.experimental.constrained.fcmps.f64(double, double, metadata, metadata)
+        \\define i1 @probe(double %x, double %y) strictfp {
+        \\entry:
+        \\  %ignored = call double @llvm.experimental.constrained.fdiv.f64(double %x, double %y, metadata !"round.dynamic", metadata !"fpexcept.strict")
+        \\  %cond = call i1 @llvm.experimental.constrained.fcmps.f64(double %x, double %y, metadata !"olt", metadata !"fpexcept.maytrap")
+        \\  ret i1 %cond
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    var machine = @import("../machine.zig").MachineFunction.init("probe", .{ .int = 1 });
+    defer machine.deinit(std.testing.allocator);
+    const selected = try @import("../generic_cfg_selector.zig").tryLower(std.testing.allocator, &machine, module.functions.items[0]);
+    try std.testing.expectEqual(@import("inspection.zig").SelectionResult.selected, selected);
+    try @import("../verify.zig").verifyFunction(machine);
+    var divides: usize = 0;
+    var compares: usize = 0;
+    for (machine.instructions.items) |inst| switch (inst) {
+        .divsd_xmm => divides += 1,
+        .ucomisd => |cmp| {
+            try std.testing.expectEqual(@as(usize, 1), divides);
+            try std.testing.expect(cmp.signaling);
+            compares += 1;
+        },
+        .direct_call => return error.UnexpectedLibraryCall,
+        else => {},
+    };
+    try std.testing.expectEqual(@as(usize, 1), compares);
+}

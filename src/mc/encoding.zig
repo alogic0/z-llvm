@@ -1595,6 +1595,7 @@ pub fn encodeFunction(allocator: std.mem.Allocator, function: x86_64.MachineFunc
             .cvtsi2sd_rdi_xmm0 => try bytes.appendSlice(allocator, &.{ 0xf2, 0x48, 0x0f, 0x2a, 0xc7 }),
             .cvttss2si_xmm0_eax => try bytes.appendSlice(allocator, &.{ 0xf3, 0x0f, 0x2c, 0xc0 }),
             .cvttsd2si_xmm0_eax => try bytes.appendSlice(allocator, &.{ 0xf2, 0x0f, 0x2c, 0xc0 }),
+            .cvtt_fp_xmm0_rax => |op| try bytes.appendSlice(allocator, @import("constrained_conversion.zig").bytes(op.double, op.unsigned)),
             .cvtsd2ss_xmm0_xmm0 => try bytes.appendSlice(allocator, &.{ 0xf2, 0x0f, 0x5a, 0xc0 }),
             .cvtss2sd_xmm0_xmm0 => try bytes.appendSlice(allocator, &.{ 0xf3, 0x0f, 0x5a, 0xc0 }),
             .sqrtss_xmm0 => try bytes.appendSlice(allocator, &.{ 0xf3, 0x0f, 0x51, 0xc0 }),
@@ -1632,8 +1633,8 @@ pub fn encodeFunction(allocator: std.mem.Allocator, function: x86_64.MachineFunc
                 try appendU32(&bytes, allocator, load.bits);
                 try bytes.appendSlice(allocator, &.{ 0x66, 0x0f, 0x6e, 0xc0 | (@as(u8, load.reg.lowCode()) << 3) });
             },
-            .ucomisd => |cmp| try bytes.appendSlice(allocator, &.{ 0x66, 0x0f, 0x2e, 0xc0 | (@as(u8, cmp.dst.lowCode()) << 3) | @as(u8, cmp.src.lowCode()) }),
-            .ucomiss => |cmp| try bytes.appendSlice(allocator, &.{ 0x0f, 0x2e, 0xc0 | (@as(u8, cmp.dst.lowCode()) << 3) | @as(u8, cmp.src.lowCode()) }),
+            .ucomisd => |cmp| try bytes.appendSlice(allocator, &.{ 0x66, 0x0f, if (cmp.signaling) @as(u8, 0x2f) else 0x2e, 0xc0 | (@as(u8, cmp.dst.lowCode()) << 3) | @as(u8, cmp.src.lowCode()) }),
+            .ucomiss => |cmp| try bytes.appendSlice(allocator, &.{ 0x0f, if (cmp.signaling) @as(u8, 0x2f) else 0x2e, 0xc0 | (@as(u8, cmp.dst.lowCode()) << 3) | @as(u8, cmp.src.lowCode()) }),
             .set_fcmp_eax => |predicate| try encodeFcmpResult(&bytes, allocator, predicate),
             .ucomisd_xmm1_xmm0 => try bytes.appendSlice(allocator, &.{ 0x66, 0x0f, 0x2e, 0xc1 }),
             .ucomiss_xmm1_xmm0 => try bytes.appendSlice(allocator, &.{ 0x0f, 0x2e, 0xc1 }),
@@ -2292,6 +2293,7 @@ pub fn instructionSize(instruction: x86_64.Instruction) u32 {
         .cvtsi2sd_rdi_xmm0 => 5,
         .cvttss2si_xmm0_eax => 4,
         .cvttsd2si_xmm0_eax => 4,
+        .cvtt_fp_xmm0_rax => |op| @intCast(@import("constrained_conversion.zig").bytes(op.double, op.unsigned).len),
         .cvtsd2ss_xmm0_xmm0, .cvtsd2ss_xmm => 4,
         .cvtss2sd_xmm0_xmm0, .cvtss2sd_xmm => 4,
         .sqrtss_xmm0, .sqrtsd_xmm0 => 4,

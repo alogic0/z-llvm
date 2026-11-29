@@ -85,6 +85,7 @@ fn isColdAssumeBundle(bundle: []const u8) bool {
 }
 
 pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir.CallInst) !?Diagnostic {
+    if (@import("constrained_fp.zig").isIntrinsic(call.callee)) return @import("constrained_fp.zig").lower(selector, result, call);
     if (!selector.terminal_tail_call) {
         if (call.va_arg) return .{ .no_emitter = "va-arg-requires-lowering" };
         if (call.native_query != null) return lowerNativeQuery(selector, result, call);

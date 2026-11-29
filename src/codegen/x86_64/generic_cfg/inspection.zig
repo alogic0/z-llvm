@@ -331,6 +331,7 @@ fn inspectSelect(select: ir.SelectInst) ?Diagnostic {
 }
 
 fn inspectCall(call: ir.CallInst) ?Diagnostic {
+    if (@import("constrained_fp.zig").isIntrinsic(call.callee)) return @import("constrained_fp.zig").inspect(call);
     if (call.native_query != null) return if (@import("hardware_queries.zig").validCarrier(call)) null else .{ .unsupported_instruction = "native-query-carrier" };
     if (call.inline_asm) |inline_asm| {
         if (@import("../inline_asm.zig").classify(call) != null) return null;
