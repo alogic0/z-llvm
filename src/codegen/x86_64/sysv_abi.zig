@@ -725,7 +725,7 @@ pub fn functionHasVariadicCall(function: ir.Function) bool {
 // already have been promoted to double by the C frontend.
 pub fn isSupportedScalarVariadicCall(call: ir.CallInst) bool {
     const stack_arguments = @import("generic_cfg/stack_arguments.zig");
-    const limit = if (call.callee_value != null) stack_arguments.max_indirect_arguments else stack_arguments.max_arguments;
+    const limit: usize = if (call.callee_value != null) stack_arguments.max_indirect_arguments else stack_arguments.max_arguments;
     if (!isVariadicCall(call) or (call.callee_value != null and !isUnprototypedIndirectCall(call)) or call.inline_asm != null or
         call.raw_args != null or call.operand_bundle != null or call.ret_attrs != null or
         call.args.items.len > limit or
