@@ -966,7 +966,7 @@ fn appendLocalFunctionAliases(
             var progress = false;
             for (aliases) |alias| {
                 switch (alias.linkage) {
-                    .default, .external, .internal, .private, .weak_odr => {},
+                    .default, .external, .internal, .private, .weak, .weak_odr => {},
                     else => return error.UnsupportedAliasLinkage,
                 }
                 if (symbol_indices.contains(alias.name)) continue;
@@ -976,15 +976,16 @@ fn appendLocalFunctionAliases(
                 };
                 const target_symbol = symbols.items[target_index - 1];
                 if (target_symbol.section_index == 0) return error.UnresolvedAliasTarget;
-                // ODR aliases in compiler-rt name both functions and ordinary
-                // initialized data (notably __stack_chk_guard). TLS stays closed.
-                if (alias.linkage == .weak_odr and target_symbol.info & 0x0f != 2 and target_symbol.info & 0x0f != 1) return error.UnsupportedAliasLinkage;
+                const weak = alias.linkage == .weak or alias.linkage == .weak_odr;
+                // Weak C and compiler-rt aliases may name functions or data.
+                // TLS aliases require their own object and relocation tests.
+                if (weak and target_symbol.info & 0x0f != 2 and target_symbol.info & 0x0f != 1) return error.UnsupportedAliasLinkage;
                 try symbols.append(allocator, .{
                     .name = alias.name,
                     .value = target_symbol.value,
                     .size = target_symbol.size,
                     .section_index = target_symbol.section_index,
-                    .info = (if (alias.linkage == .weak_odr) @as(u8, 0x20) else if (alias.linkage == .private or alias.linkage == .internal) @as(u8, 0) else @as(u8, 0x10)) | (target_symbol.info & 0x0f),
+                    .info = (if (weak) @as(u8, 0x20) else if (alias.linkage == .private or alias.linkage == .internal) @as(u8, 0) else @as(u8, 0x10)) | (target_symbol.info & 0x0f),
                     .other = symbolOtherForVisibility(alias.visibility),
                 });
                 try symbol_indices.put(alias.name, @intCast(symbols.items.len));
@@ -1004,10 +1005,38 @@ fn appendLocalFunctionAliases(
             .value = target_symbol.value,
             .size = target_symbol.size,
             .section_index = target_symbol.section_index,
-            .info = target_symbol.info,
+            .info = if (alias.linkage == .weak) 0x20 | (target_symbol.info & 0x0f) else target_symbol.info,
             .other = symbolOtherForVisibility(alias.visibility),
         });
         try symbol_indices.put(alias.name, @intCast(symbols.items.len));
+    }
+}
+
+test "weak C aliases retain target section, extent and type with independent ELF bindings" {
+    const a = std.testing.allocator;
+    var symbols: std.ArrayList(Symbol) = .empty;
+    defer symbols.deinit(a);
+    var index = symbol_names.Index.init(a);
+    defer index.deinit();
+    try symbols.appendSlice(a, &.{
+        .{ .name = "impl", .value = 64, .size = 13, .section_index = 1, .info = 0x02 },
+        .{ .name = "object", .value = 8, .size = 4, .section_index = 2, .info = 0x11 },
+    });
+    try index.put("impl", 1);
+    try index.put("object", 2);
+    try appendLocalFunctionAliases(a, &symbols, &index, &.{
+        .{ .name = "chain", .linkage = .weak, .aliased_ty = "i32 (i32)", .target_ty = .ptr, .target = "via" },
+        .{ .name = "via", .linkage = .weak, .aliased_ty = "i32 (i32)", .target_ty = .ptr, .target = "impl" },
+        .{ .name = "datum", .linkage = .weak, .aliased_ty = "i32", .target_ty = .ptr, .target = "object", .visibility = .hidden },
+    }, true);
+    for ([_][]const u8{ "via", "chain", "datum" }, [_]usize{ 0, 0, 1 }, [_]u8{ 0, 0, 2 }) |name, target_index, visibility| {
+        const got = symbols.items[index.get(name).? - 1];
+        const expected = symbols.items[target_index];
+        try std.testing.expectEqual(expected.value, got.value);
+        try std.testing.expectEqual(expected.size, got.size);
+        try std.testing.expectEqual(expected.section_index, got.section_index);
+        try std.testing.expectEqual(0x20 | (expected.info & 0x0f), got.info);
+        try std.testing.expectEqual(visibility, got.other);
     }
 }
 

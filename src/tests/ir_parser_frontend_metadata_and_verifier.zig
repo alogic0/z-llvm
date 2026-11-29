@@ -716,3 +716,28 @@ test "function attributes classify Zig memory effects conservatively" {
     try module.print(&output.writer);
     try std.testing.expectEqualStrings(input, output.writer.buffered());
 }
+
+test "direct call through C function aliases checks the aliased signature" {
+    const body =
+        \\define i32 @impl(i32 %a, i32 %b) {
+        \\entry:
+        \\  ret i32 %a
+        \\}
+        \\define i32 @caller() {
+        \\entry:
+        \\  %r = call i32 @first(i32 1, i32 2)
+        \\  ret i32 %r
+        \\}
+    ;
+    var valid = try ir.Module.parse(std.testing.allocator, "@first = weak alias i32 (i32, i32), ptr @second\n" ++
+        "@second = weak alias i32 (i32, i32), ptr @impl\n" ++ body);
+    defer valid.deinit();
+    try valid.verify();
+    var mismatch = try ir.Module.parse(std.testing.allocator, "@first = weak alias i32 (ptr, i32), ptr @impl\n" ++ body);
+    defer mismatch.deinit();
+    try std.testing.expectError(error.CallSignatureMismatch, mismatch.verify());
+    var cycle = try ir.Module.parse(std.testing.allocator, "@first = weak alias i32 (i32, i32), ptr @second\n" ++
+        "@second = weak alias i32 (i32, i32), ptr @first\n" ++ body);
+    defer cycle.deinit();
+    try std.testing.expectError(error.UnknownFunction, cycle.verify());
+}
