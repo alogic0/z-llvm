@@ -202,6 +202,7 @@ fn ordinaryLoadValueUseDiagnostic(
 }
 
 pub fn lowerStore(selector: *ComposedBlockSelector, store: ir.StoreInst) !?Diagnostic {
+    if (store.abi_x87_volatile_store) return @import("extended80_conversions.zig").storeVolatile(selector, store);
     if (store.attrs.is_volatile and (store.ty_addrspace != null or store.ptr_addrspace != null)) return .{ .no_emitter = "composed-block-store-barrier" };
     if (store.value == .undef or store.value == .poison) {
         if (!store.attrs.is_volatile) return null;
@@ -212,7 +213,10 @@ pub fn lowerStore(selector: *ComposedBlockSelector, store: ir.StoreInst) !?Diagn
         concrete.value = if (store.ty == .ptr) .null_value else .{ .int = 0 };
         return lowerStore(selector, concrete);
     }
-    if (!@import("composed_selector_atomic.zig").supportedMemoryAccess(store.ty, store.attrs)) return .{ .no_emitter = "composed-block-store-barrier" };
+    // Scalar SSE stores already emit one MOVSS/MOVSD memory operation.
+    const volatile_sse = store.attrs.is_volatile and !store.attrs.isAtomic() and store.attrs.syncscope == null and
+        (store.ty == .float or store.ty == .double);
+    if (!volatile_sse and !@import("composed_selector_atomic.zig").supportedMemoryAccess(store.ty, store.attrs)) return .{ .no_emitter = "composed-block-store-barrier" };
     if (store.attrs.atomic_ordering) |ordering| {
         if (std.mem.eql(u8, ordering, "seq_cst")) return @import("composed_selector_atomic.zig").lowerSequentialStore(selector, store);
         if (!std.mem.eql(u8, ordering, "monotonic") and !std.mem.eql(u8, ordering, "unordered") and !std.mem.eql(u8, ordering, "release")) {

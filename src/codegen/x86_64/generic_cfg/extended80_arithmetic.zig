@@ -4,6 +4,19 @@ const state = @import("composed_selector_state.zig");
 const Diagnostic = @import("inspection.zig").Diagnostic;
 pub const Operation = enum { add, sub, mul, div, sqrt };
 
+pub fn loadPair(selector: *state.ComposedBlockSelector, home: @import("selector_types.zig").PairSpillLoc) !void {
+    try selector.machine.instructions.append(selector.allocator, .{ .reload_rsp_rax = home.lo });
+    try selector.machine.instructions.append(selector.allocator, .{ .reload_arg64_rsp = .{ .reg = .rdx, .frame_index = home.hi } });
+    try state.emitEflagsInstruction(selector, .i80_rax_rdx_st0, .clobber);
+}
+
+pub fn storePair(selector: *state.ComposedBlockSelector, name: []const u8, output: @import("selector_types.zig").PairSpillLoc) !void {
+    try state.emitEflagsInstruction(selector, .x87_st0_i80_rax_rdx, .preserve);
+    try selector.machine.instructions.append(selector.allocator, .{ .spill_rax_rsp = output.lo });
+    try selector.machine.instructions.append(selector.allocator, .{ .spill_arg64_rsp = .{ .reg = .rdx, .frame_index = output.hi } });
+    try state.bindResultLoc(selector, name, .{ .spill128 = output });
+}
+
 pub fn lower(selector: *state.ComposedBlockSelector, result: ?[]const u8, lhs: ir.Value, rhs: ?ir.Value, operation: Operation) !?Diagnostic {
     const name = result orelse return .{ .unsupported_value = "extended80-arithmetic-result" };
     // Capture both canonical pair homes before any physical register changes.
@@ -12,13 +25,9 @@ pub fn lower(selector: *state.ComposedBlockSelector, result: ?[]const u8, lhs: i
     const output = state.allocatePairSpillSlots(selector, name) orelse return .{ .no_spill_envelope = "extended80-arithmetic-output" };
     try state.clobberAccumulator(selector);
     try state.clobberArgReg(selector, .rdx);
-    try selector.machine.instructions.append(selector.allocator, .{ .reload_rsp_rax = left.lo });
-    try selector.machine.instructions.append(selector.allocator, .{ .reload_arg64_rsp = .{ .reg = .rdx, .frame_index = left.hi } });
-    try state.emitEflagsInstruction(selector, .i80_rax_rdx_st0, .clobber);
+    try loadPair(selector, left);
     if (right) |home| {
-        try selector.machine.instructions.append(selector.allocator, .{ .reload_rsp_rax = home.lo });
-        try selector.machine.instructions.append(selector.allocator, .{ .reload_arg64_rsp = .{ .reg = .rdx, .frame_index = home.hi } });
-        try state.emitEflagsInstruction(selector, .i80_rax_rdx_st0, .clobber);
+        try loadPair(selector, home);
         try state.emitEflagsInstruction(selector, .{ .x87_binary_pop = switch (operation) {
             .add => .add,
             .sub => .sub,
@@ -30,10 +39,7 @@ pub fn lower(selector: *state.ComposedBlockSelector, result: ?[]const u8, lhs: i
         if (operation != .sqrt) return .{ .unsupported_value = "extended80-arithmetic-arity" };
         try state.emitEflagsInstruction(selector, .x87_sqrt_st0, .preserve);
     }
-    try state.emitEflagsInstruction(selector, .x87_st0_i80_rax_rdx, .preserve);
-    try selector.machine.instructions.append(selector.allocator, .{ .spill_rax_rsp = output.lo });
-    try selector.machine.instructions.append(selector.allocator, .{ .spill_arg64_rsp = .{ .reg = .rdx, .frame_index = output.hi } });
-    try state.bindResultLoc(selector, name, .{ .spill128 = output });
+    try storePair(selector, name, output);
     return null;
 }
 
@@ -109,10 +115,10 @@ test "constrained extended subtraction preserves operand order and rejects stati
     defer module.deinit();
     try module.verify();
     var call = module.functions.items[0].blocks.items[0].instructions.items[0].kind.call;
-    const binop = (try @import("constrained_fp.zig").extendedBinary(call)).?;
+    const binop = (try @import("constrained_fp.zig").extendedOperation(call)).?.binary;
     try testlib.expectEqual(ir.BinaryOp.fsub, binop.op);
     try testlib.expectEqualSlices(u8, "a", binop.lhs.named);
     try testlib.expectEqualSlices(u8, "b", binop.rhs.named);
     call.args.items[2].value = .{ .named = "!\"round.tonearest\"" };
-    try testlib.expectError(error.UnsupportedConstrainedFpRounding, @import("constrained_fp.zig").extendedBinary(call));
+    try testlib.expectError(error.UnsupportedConstrainedFpRounding, @import("constrained_fp.zig").extendedOperation(call));
 }

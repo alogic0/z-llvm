@@ -11,7 +11,7 @@ fn discardable(inst: ir.Instruction) bool {
         // An x87 constrained operation uses the same 128-bit storage but
         // can raise a floating-point exception even when its result is dead.
         .binary => |binary| binary.ty.eql(pair) and binary.abi_x87_operands != .constrained,
-        .cast => |cast| cast.from_ty.eql(pair) or cast.to_ty.eql(pair),
+        .cast => |cast| !cast.abi_x87_conversion and (cast.from_ty.eql(pair) or cast.to_ty.eql(pair)),
         else => false,
     };
 }

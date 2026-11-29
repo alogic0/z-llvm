@@ -67,10 +67,11 @@ fn decode(call: ir.CallInst) !Form {
         const rounded = arithmetic or op == .sitofp or op == .uitofp or op == .fptrunc;
         const valid = switch (op) {
             .fadd, .fsub, .fmul, .fdiv => (scalar(src) or src == .x86_fp80) and call.ret_ty.eql(src),
-            .fcmp, .fcmps => scalar(src) and call.ret_ty.eql(.{ .int = 1 }),
-            .fpext => src == .float and call.ret_ty == .double,
-            .fptrunc => src == .double and call.ret_ty == .float,
-            .sitofp, .uitofp => integer(src) and scalar(call.ret_ty),
+            .fcmp, .fcmps => (scalar(src) or src == .x86_fp80) and call.ret_ty.eql(.{ .int = 1 }),
+            .fpext => (src == .float and call.ret_ty == .double) or (scalar(src) and call.ret_ty == .x86_fp80),
+            .fptrunc => (src == .double and call.ret_ty == .float) or (src == .x86_fp80 and scalar(call.ret_ty)),
+            .sitofp => (integer(src) and scalar(call.ret_ty)) or (src.eql(.{ .int = 32 }) and call.ret_ty == .x86_fp80),
+            .uitofp => integer(src) and scalar(call.ret_ty),
             .fptosi, .fptoui => scalar(src) and integer(call.ret_ty),
         };
         if (valid) {
@@ -95,7 +96,7 @@ fn decode(call: ir.CallInst) !Form {
 
 pub fn inspect(call: ir.CallInst) ?Diagnostic {
     _ = decode(call) catch |err| return .{ .unsupported_instruction = @errorName(err) };
-    if (call.ret_ty == .x86_fp80) return .{ .unsupported_type = "constrained-fp-x87-abi" };
+    if (hasExtendedOperand(call)) return .{ .unsupported_type = "constrained-fp-x87-abi" };
     return null;
 }
 
@@ -111,10 +112,25 @@ fn binaryOp(op: Op) ir.BinaryOp {
 
 /// The x87 boundary runs after the optimizer. The metadata has already been
 /// validated when it replaces a call with a private x87 stack operation.
-pub fn extendedBinary(call: ir.CallInst) !?ir.BinaryInst {
-    if (call.ret_ty != .x86_fp80 or !isIntrinsic(call.callee)) return null;
+pub fn extendedOperation(call: ir.CallInst) !?@FieldType(ir.Instruction, "kind") {
+    if (!hasExtendedOperand(call) or !isIntrinsic(call.callee)) return null;
     const form = try decode(call);
-    return .{ .ty = .x86_fp80, .op = binaryOp(form.op), .lhs = call.args.items[0].value, .rhs = call.args.items[1].value };
+    const operand = call.args.items[0];
+    return switch (form.op) {
+        .fadd, .fsub, .fmul, .fdiv => .{ .binary = .{ .ty = .x86_fp80, .op = binaryOp(form.op), .lhs = operand.value, .rhs = call.args.items[1].value, .abi_x87_operands = .constrained } },
+        .fcmp, .fcmps => .{ .fcmp = .{ .operand_ty = .x86_fp80, .predicate = form.predicate.?, .lhs = operand.value, .rhs = call.args.items[1].value, .abi_x87_comparison = if (form.op == .fcmp) .quiet else .signaling } },
+        .fpext, .fptrunc, .sitofp => .{ .cast = .{ .op = switch (form.op) {
+            .fpext => .fpext,
+            .fptrunc => .fptrunc,
+            .sitofp => .sitofp,
+            else => unreachable,
+        }, .value = operand.value, .from_ty = operand.ty, .to_ty = call.ret_ty, .abi_x87_conversion = true } },
+        else => unreachable,
+    };
+}
+
+fn hasExtendedOperand(call: ir.CallInst) bool {
+    return call.ret_ty == .x86_fp80 or (call.args.items.len != 0 and call.args.items[0].ty == .x86_fp80);
 }
 
 test "constrained scalar intrinsic requires exact rounded operation and metadata" {
@@ -147,7 +163,7 @@ test "constrained scalar intrinsic requires exact rounded operation and metadata
 }
 pub fn lower(selector: *Selector, result: ?[]const u8, call: ir.CallInst) !?Diagnostic {
     const form = decode(call) catch |err| return .{ .unsupported_instruction = @errorName(err) };
-    if (call.ret_ty == .x86_fp80) return .{ .unsupported_type = "constrained-fp-x87-abi" };
+    if (hasExtendedOperand(call)) return .{ .unsupported_type = "constrained-fp-x87-abi" };
     const name = result orelse return .{ .unsupported_value = "missing-constrained-fp-result" };
     const a = call.args.items[0];
     const bits: u16 = if (a.ty == .float) 32 else 64;
@@ -265,4 +281,32 @@ test "constrained extended dso_local function preserves the native ST0 result" {
         return;
     };
     return error.LostObservableArithmetic;
+}
+
+test "constrained extended cast and comparison keep exact overloads and exception metadata" {
+    const expect = std.testing;
+    var args = [_]ir.CallArg{
+        .{ .ty = .x86_fp80, .value = .{ .named = "input" } },
+        .{ .ty = .metadata, .value = .{ .named = "!\"round.dynamic\"" } },
+        .{ .ty = .metadata, .value = .{ .named = "!\"fpexcept.strict\"" } },
+        .{ .ty = .metadata, .value = .{ .named = "!\"fpexcept.strict\"" } },
+    };
+    var call: ir.CallInst = .{ .args = .fromOwnedSlice(args[0..3]), .callee = prefix ++ "fptrunc.f32.f80", .ret_ty = .float };
+    try expect.expect((try extendedOperation(call)).?.cast.abi_x87_conversion);
+    args[1].value.named = "!\"round.downward\"";
+    try expect.expectError(error.UnsupportedConstrainedFpRounding, extendedOperation(call));
+    args[1] = args[0];
+    args[2].value.named = "!\"uno\"";
+    call.args = .fromOwnedSlice(&args);
+    call.ret_ty = .{ .int = 1 };
+    call.callee = prefix ++ "fcmp.f80";
+    const quiet = (try extendedOperation(call)).?.fcmp;
+    try expect.expect(quiet.abi_x87_comparison == .quiet and quiet.predicate == .uno);
+    call.callee = prefix ++ "fcmps.f80";
+    try expect.expect((try extendedOperation(call)).?.fcmp.abi_x87_comparison == .signaling);
+    call.callee = prefix ++ "fcmps.f64";
+    try expect.expectError(error.UnsupportedConstrainedFpOperation, extendedOperation(call));
+    call.callee = prefix ++ "fcmps.f80";
+    args[2].value.named = "!\"unknown\"";
+    try expect.expectError(error.UnsupportedConstrainedFpPredicate, extendedOperation(call));
 }
