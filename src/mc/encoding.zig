@@ -1903,6 +1903,7 @@ pub fn encodeFunction(allocator: std.mem.Allocator, function: x86_64.MachineFunc
             .stack_guard_save => |disp| try @import("../codegen/x86_64/stack_guard.zig").encode(&bytes, allocator, disp, false),
             .stack_guard_check => |disp| try @import("../codegen/x86_64/stack_guard.zig").encode(&bytes, allocator, disp, true),
             .pause => try bytes.appendSlice(allocator, &.{ 0xf3, 0x90 }),
+            .lock_or_zero_rsp => try bytes.appendSlice(allocator, &.{ 0xf0, 0x83, 0x0c, 0x24, 0x00 }),
             .ud2 => try bytes.appendSlice(allocator, &.{ 0x0f, 0x0b }),
             .je => |label| {
                 const target = offsets.get(label) orelse return error.InvalidBranchTarget;
@@ -2424,6 +2425,7 @@ pub fn instructionSize(instruction: x86_64.Instruction) u32 {
         .stack_guard_save => @import("../codegen/x86_64/stack_guard.zig").save_size,
         .stack_guard_check => @import("../codegen/x86_64/stack_guard.zig").check_size,
         .pause, .ud2 => 2,
+        .lock_or_zero_rsp => 5,
         .je, .jne, .jo, .jc, .jp, .js, .jae, .jle => 6,
         .jmp => 5,
         .ret => 1,

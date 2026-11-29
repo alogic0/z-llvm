@@ -7,6 +7,7 @@ const sysv = @import("sysv_abi.zig");
 pub const Operation = union(enum) {
     compiler_barrier,
     spin_pause,
+    locked_stack_barrier,
     linux_syscall: u3,
     read_thread_pointer,
     munmap_exit,
@@ -63,6 +64,8 @@ pub fn classify(call: ir.CallInst) ?Operation {
             (std.mem.eql(u8, asm_value.constraints, default_clobbers) or std.mem.eql(u8, asm_value.constraints, "~{memory}," ++ default_clobbers)))
         {
             if (asm_value.template.len == 0) return .compiler_barrier;
+            if (std.mem.eql(u8, asm_value.template, "lock; orl $$0,(%rsp)") and
+                std.mem.eql(u8, asm_value.constraints, "~{memory}," ++ default_clobbers)) return .locked_stack_barrier;
             if (std.mem.eql(u8, asm_value.template, "pause")) return .spin_pause;
         }
         if (!asm_value.sideeffect and call.ret_ty.eql(.{ .int = 64 }) and call.args.items.len == 0 and

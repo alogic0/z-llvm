@@ -1800,6 +1800,7 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
             .stack_guard_save => |disp| try @import("../codegen/x86_64/stack_guard.zig").writeAssembly(writer, disp, false),
             .stack_guard_check => |disp| try @import("../codegen/x86_64/stack_guard.zig").writeAssembly(writer, disp, true),
             .pause => try writer.writeAll("\tpause\n"),
+            .lock_or_zero_rsp => try writer.writeAll("\tlock orl $0,(%rsp)\n"),
             .ud2 => try writer.writeAll("\tud2\n"),
             .je => |label| try writer.print("\tje .L{s}_{s}\n", .{ function.name, label }),
             .jne => |label| try writer.print("\tjne .L{s}_{s}\n", .{ function.name, label }),

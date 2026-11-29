@@ -223,3 +223,32 @@ test "standalone GNU asm emits PAUSE and preserves the empty memory barrier" {
         try std.testing.expect(asm_forms.classify(call) == null);
     }
 }
+
+test "locked x86 stack barrier retains its write, flags and encoded size" {
+    const text =
+        \\define void @barrier() {
+        \\entry:
+        \\  call void asm sideeffect "lock; orl $$0,(%rsp)", "~{memory},~{dirflag},~{fpsr},~{flags}"()
+        \\  ret void
+        \\}
+    ;
+    const gpa = std.testing.allocator;
+    var module = try ir.Module.parse(gpa, text);
+    defer module.deinit();
+    try module.verify();
+    const f = module.functions.items[0];
+    const call = f.blocks.items[0].instructions.items[0].kind.call;
+    try std.testing.expect(asm_forms.classify(call).? == .locked_stack_barrier);
+    var without_memory = call;
+    without_memory.inline_asm.?.constraints = "~{dirflag},~{fpsr},~{flags}";
+    try std.testing.expect(asm_forms.classify(without_memory) == null);
+    var without_sideeffect = call;
+    without_sideeffect.inline_asm.?.sideeffect = false;
+    try std.testing.expect(asm_forms.classify(without_sideeffect) == null);
+    var m = try codegen.x86_64.lowerFunctionWithOptions(gpa, "x86_64-unknown-linux-musl", f, .{ .generic_cfg_selector = true });
+    defer m.deinit(gpa);
+    const bytes = try encoding.encodeFunction(gpa, m);
+    defer gpa.free(bytes);
+    try std.testing.expect(std.mem.find(u8, bytes, &.{ 0xf0, 0x83, 0x0c, 0x24, 0x00 }) != null);
+    try std.testing.expectEqual(@as(u32, 5), encoding.instructionSize(.lock_or_zero_rsp));
+}
