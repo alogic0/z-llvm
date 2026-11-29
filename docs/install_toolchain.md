@@ -1,31 +1,28 @@
-# Install the full compiler on another machine
+# Install the complete Zig 0.17.0 SDK
 
-The release includes `bin/zig`, `bin/z_llvm` and the SDK under `lib/zig`.
-It covers pure Zig and its compiler runtime in ReleaseFast on baseline
-`x86_64-linux-gnu`. Use the archive for the exact reviewed binaries. The
-source procedure below builds a new installation.
+The G2.1 bundle pairs the published G2 Zig driver and libraries with the
+`b2fc2e87` version of `bin/z_llvm`. It compiles pure Zig and its compiler
+runtime in ReleaseFast for baseline `x86_64-linux-gnu`. The original G2
+download has a separate tag and checksum. [G2.1 manifest](evidence/artifacts/zig-z_llvm-releasefast-x86_64-linux-gnu-g2.1.json) · [Original G2 release](https://github.com/alogic0/z-llvm/releases/tag/sdk-0.17.0-g2)
 
 ## Install the reviewed archive
 
-The [G2 release](https://github.com/alogic0/z-llvm/releases/tag/sdk-0.17.0-g2)
-includes the [SDK archive](https://github.com/alogic0/z-llvm/releases/download/sdk-0.17.0-g2/zig-z_llvm-0.17.0-x86_64-linux-gnu.tar.zst)
-and its [manifest](evidence/artifacts/zig-z_llvm-releasefast-x86_64-linux-gnu-20261119.json).
-On x86-64 Linux, start in an empty directory with curl, GNU tar and zstd
-installed. The following commands download the archive, check it, and extract
-it into a new SDK directory. Each checksum should print `OK`.
+Start in an empty directory on x86-64 Linux with curl, GNU tar, zstd and
+sha256sum. These commands verify the archive, install it under a new
+versioned directory and check both executables. [G2.1 release assets](https://github.com/alogic0/z-llvm/releases/tag/sdk-0.17.0-g2.1)
 
 ```sh
-set -e
-archive=zig-z_llvm-0.17.0-x86_64-linux-gnu.tar.zst
-sdk="$HOME/zig-zllvm-0.17.0-g2"
-curl --fail --location --retry 3 --remote-name \
-  "https://github.com/alogic0/z-llvm/releases/download/sdk-0.17.0-g2/$archive"
-printf '%s  %s\n' f7f2c83a43475c775e0da17bec9d8fa88a0d2df696ba395240959488a08270c9 "$archive" | sha256sum -c -
+set -eu
+release_url=${release_url:-https://github.com/alogic0/z-llvm/releases/download/sdk-0.17.0-g2.1}
+archive=zig-z_llvm-0.17.0-g2.1-x86_64-linux-gnu.tar.zst
+sdk=${sdk:-"$HOME/zig-zllvm-0.17.0-g2.1"}
+curl --fail --location --retry 3 --output "$archive" "$release_url/$archive"
+printf '%s  %s\n' b47594d8a121979620b484d1982331125e414543f20175d5e5e2981aa81409d6 "$archive" | sha256sum --check -
 mkdir "$sdk"
 tar --zstd --no-same-owner --same-permissions --delay-directory-restore -xf "$archive" -C "$sdk"
-(cd "$sdk" && sha256sum -c - <<'SUMS'
+(cd "$sdk" && sha256sum --check - <<'SUMS'
 f8b24bfd4613325a9b25abd6d912c6174ae3d341a3d1722bdf835cd7f66f39f4  bin/zig
-771baaa8526d927d5f4b2389ec7086f18f1b017110e72865c1012dec02a670a4  bin/z_llvm
+d70dcb65c1868db52edeaa4c8d5e8e94e2f5acd49fe1244315e333db2609305e  bin/z_llvm
 SUMS
 )
 ```
@@ -33,7 +30,7 @@ SUMS
 ## Local provider candidate for G2
 
 The local `b2fc2e87` candidate packages the `z_llvm` executable for baseline
-x86_64-linux-gnu. Use it with the published G2 driver and SDK installed above.
+x86_64-linux-gnu. G2.1 includes this provider. These standalone instructions apply to an existing original G2 installation.
 The archive is available from the development workspace's local artifact store.
 Its [candidate manifest](evidence/artifacts/z_llvm-provider-b2fc2e87-x86_64-linux-gnu.json)
 records the source revision, builder identities, executable checksum and archive
@@ -69,76 +66,50 @@ values for both checks.
 
 ## Build from the pinned sources
 
-Start in an empty directory with Git, curl and zstd installed. The release
-tag selects the backend source. The [patched Zig source archive](https://github.com/alogic0/z-llvm/releases/download/sdk-0.17.0-g2/zig-bd0e36fa-src.tar.zst)
-contains the driver changes required for the external object provider.
-Verify the downloaded bytes and both source revisions before building.
-[Source pins and generation comparison](evidence/llvm_free_self_rebuild_20261119.md#accepted-g2-package)
+The driver and libraries come from Zig revision `bd0e36fa`, as shipped in
+G2. The updated provider was built from backend revision `b2fc2e87` using
+the original G2 driver and object provider. Both matching source archives
+are release assets. From an empty directory, verify their checksums and
+the commit IDs embedded by Git before extracting them.
 
 ```sh
-set -e
-work=$(pwd -P)
-git clone --depth 1 --branch sdk-0.17.0-g2 https://github.com/alogic0/z-llvm.git backend-src
-test "$(git -C backend-src rev-parse HEAD)" = 8c91f09ea8f3082e3dd104c10866661d5ba0f8d1
-source_archive=zig-bd0e36fa-src.tar.zst
-curl --fail --location --retry 3 --remote-name \
-  "https://github.com/alogic0/z-llvm/releases/download/sdk-0.17.0-g2/$source_archive"
-printf '%s  %s\n' 922c3208d627a2216f3d0b4731f2d25405a20d6d6ac022feee1d7d862cdc2039 "$source_archive" | sha256sum -c -
-zstd -d "$source_archive" -o zig-src.tar
+set -eu
+release_url=${release_url:-https://github.com/alogic0/z-llvm/releases/download/sdk-0.17.0-g2.1}
+for file in zig-bd0e36fa-src.tar.zst z_llvm-b2fc2e87-src.tar.zst; do
+  curl --fail --location --retry 3 --output "$file" "$release_url/$file"
+done
+sha256sum --check - <<'SUMS'
+922c3208d627a2216f3d0b4731f2d25405a20d6d6ac022feee1d7d862cdc2039  zig-bd0e36fa-src.tar.zst
+946950086982f9484ae4786fae65c9b76bcb82ed735d39d86bf19680a0169af0  z_llvm-b2fc2e87-src.tar.zst
+SUMS
+zstd -d zig-bd0e36fa-src.tar.zst -o zig-src.tar
+zstd -d z_llvm-b2fc2e87-src.tar.zst -o backend-src.tar
 test "$(git get-tar-commit-id < zig-src.tar)" = bd0e36fadb55abd10f502dac3d194488ff861ab8
+test "$(git get-tar-commit-id < backend-src.tar)" = b2fc2e875c83def66dc0e9eaa3b8d0e95ef3a446
 tar -xf zig-src.tar
+tar -xf backend-src.tar
 ```
 
-**Build a seed compiler.** If you already have the extracted release SDK,
-set `seed` to its absolute directory and skip to the provider builds below.
-For a source-only start, install CMake, a system C/C++ toolchain and compatible
-LLVM, Clang and LLD 22 development libraries. Use the pinned Zig checkout's
-CMake `stage3` target for the LLVM-enabled bootstrap. Set `CMAKE_PREFIX_PATH`
-if those libraries are outside CMake's search path. The original qualification
-used an existing LLVM-enabled driver at this step.
-[Recorded seed and first installation](evidence/llvm_free_zig_toolchain_20261119.md#what-built-the-package)
+To build the updated provider, set `g2` to an absolute path to the original
+G2 SDK. This command installs a fresh copy into `rebuilt-provider/bin`.
+To bootstrap the driver and libraries from source, follow the original G2
+source build. [G2 bootstrap instructions](https://github.com/alogic0/z-llvm/blob/498d0a2b092afc961332933b24ed32c423a6e320/docs/install_toolchain.md#build-from-the-pinned-sources)
 
 ```sh
-cmake -S "$work/zig-src" -B "$work/bootstrap" -DCMAKE_BUILD_TYPE=Release -DZIG_VERSION=0.17.0
-cmake --build "$work/bootstrap" --target stage3
-bootstrap="$work/bootstrap/stage3/bin/zig"
-seed="$work/seed"
-(cd "$work/zig-src" && ZIG_LIB_DIR="$work/zig-src/lib" "$bootstrap" build install \
-  --prefix "$seed" --cache-dir "$work/cache-seed-zig" --global-cache-dir "$work/global-seed-zig" -j1 \
+set -eu
+g2=${g2:-"$HOME/zig-zllvm-0.17.0-g2"}
+work=$(pwd -P)
+(cd "$work/backend-src" && "$g2/bin/zig" build install \
+  --prefix "$work/rebuilt-provider" --cache-dir "$work/local-cache" --global-cache-dir "$work/global-cache" -j1 \
   -Dtarget=x86_64-linux-gnu -Dcpu=baseline -Doptimize=ReleaseFast -Dstrip=true \
-  -Ddev=full -Dversion-string=0.17.0 -Denable-llvm=false -Duse-llvm=false \
-  -Dflat=false -Dno-lib=false -Dno-langref=true)
-(cd "$work/backend-src" && "$seed/bin/zig" build install \
-  --prefix "$seed" --cache-dir "$work/cache-seed-helper" --global-cache-dir "$work/global-seed-helper" -j1 \
-  -Dtarget=x86_64-linux-gnu -Dcpu=baseline -Doptimize=ReleaseFast -Dstrip=true)
-```
-
-**Build both tools with the installed provider.** Use a fresh output prefix.
-Each build uses the same seed compiler and provider and has its own empty
-caches. The release review ran these two installs with G1 in an environment
-excluding host LLVM, Clang and LLD. A different seed can produce different
-binary hashes. [Two-generation rebuild evidence](evidence/llvm_free_self_rebuild_20261119.md#accepted-g2-package)
-
-```sh
-sdk="$work/rebuilt-sdk"
-mkdir "$sdk"
-(cd "$work/zig-src" && "$seed/bin/zig" build install \
-  --prefix "$sdk" --cache-dir "$work/cache-zig" --global-cache-dir "$work/global-zig" -j1 \
-  -Dtarget=x86_64-linux-gnu -Dcpu=baseline -Doptimize=ReleaseFast -Dstrip=true \
-  -Dzllvm-object-provider="$seed/bin/z_llvm" -Ddev=full -Dversion-string=0.17.0 \
-  -Denable-llvm=false -Dflat=false -Dno-lib=false -Dno-langref=true)
-(cd "$work/backend-src" && "$seed/bin/zig" build install \
-  --prefix "$sdk" --cache-dir "$work/cache-helper" --global-cache-dir "$work/global-helper" -j1 \
-  -Dtarget=x86_64-linux-gnu -Dcpu=baseline -Doptimize=ReleaseFast -Dstrip=true \
-  -Dzllvm-object-provider="$seed/bin/z_llvm")
+  -Dzllvm-object-provider="$g2/bin/z_llvm")
 ```
 
 ## Check the installation
 
-With `sdk` pointing to either installation, compile a small program in a
-fresh directory. Expect `0.17.0` from the driver and `hello` on standard error
-from the executable. The package review also records a complete upstream
-`cat` build and six I/O checks. [Reviewed invocation](evidence/llvm_free_self_rebuild_20261119.md#using-the-package)
+With `sdk` pointing to the G2.1 installation, run the driver and compile a
+Zig program. Expect `0.17.0` from the driver and `hello` on standard error
+from the executable.
 
 ```sh
 "$sdk/bin/zig" version

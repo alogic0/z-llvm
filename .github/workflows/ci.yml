@@ -79,13 +79,15 @@ jobs:
           retention-days: 14
 
   released-sdk:
-    name: Install and smoke-test the public G2 SDK
+    name: Install and smoke-test the public G2.1 SDK
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      RELEASE_URL: https://github.com/alogic0/z-llvm/releases/download/sdk-0.17.0-g2
-      MANIFEST: zig-z_llvm-releasefast-x86_64-linux-gnu-20261119.json
+      RELEASE_URL: https://github.com/alogic0/z-llvm/releases/download/sdk-0.17.0-g2.1
+      MANIFEST: zig-z_llvm-releasefast-x86_64-linux-gnu-g2.1.json
       SOURCE: zig-bd0e36fa-src.tar.zst
+      BACKEND_SOURCE: z_llvm-b2fc2e87-src.tar.zst
+      SDK_ARCHIVE: zig-z_llvm-0.17.0-g2.1-x86_64-linux-gnu.tar.zst
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,30 +97,24 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -O "$RELEASE_URL/$MANIFEST"
+          curl -fsSL --retry 3 -O "$RELEASE_URL/SHA256SUMS"
+          cmp SHA256SUMS "$GITHUB_WORKSPACE/docs/evidence/artifacts/sdk-0.17.0-g2.1.sha256"
+          while read -r sha asset; do
+            curl -fsSL --retry 3 --output "$asset" "$RELEASE_URL/$asset"
+          done < SHA256SUMS
+          sha256sum --check SHA256SUMS
           cmp "$MANIFEST" "$GITHUB_WORKSPACE/docs/evidence/artifacts/$MANIFEST"
-          archive=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["artifacts"][0]["name"])' "$MANIFEST")
-          curl -fsSL --retry 3 -O "$RELEASE_URL/$archive"
-          curl -fsSL --retry 3 -O "$RELEASE_URL/$SOURCE"
-          python3 - "$MANIFEST" <<'PY'
-          import json, sys
-          from pathlib import Path
-          manifest = json.loads(Path(sys.argv[1]).read_text())
-          asset, = manifest["artifacts"]
-          Path("sdk.sha256").write_text(f"{asset['sha256']}  {asset['name']}\n")
-          inputs = {row["name"]: row["identity"] for row in manifest["inputs"]}
-          Path("binaries.sha256").write_text("".join(
-              f"{inputs[name + '-executable']}  bin/{name}\n" for name in ("zig", "z_llvm")
-          ))
-          Path("source-pin").write_text(inputs["zig-source"] + "\n")
-          PY
-          sha256sum -c sdk.sha256
-          printf '%s  %s\n' 922c3208d627a2216f3d0b4731f2d25405a20d6d6ac022feee1d7d862cdc2039 "$SOURCE" | sha256sum -c -
-          zstd -d "$SOURCE" -o zig-src.tar
-          git get-tar-commit-id < zig-src.tar | diff - source-pin
+          zstd -q -d "$SOURCE" -o zig-src.tar
+          zstd -q -d "$BACKEND_SOURCE" -o backend-src.tar
+          test "$(git get-tar-commit-id < zig-src.tar)" = bd0e36fadb55abd10f502dac3d194488ff861ab8
+          test "$(git get-tar-commit-id < backend-src.tar)" = b2fc2e875c83def66dc0e9eaa3b8d0e95ef3a446
           mkdir sdk
-          tar --zstd --no-same-owner --same-permissions --delay-directory-restore -xf "$archive" -C sdk
-          (cd sdk && sha256sum -c ../binaries.sha256)
+          tar --zstd --no-same-owner --same-permissions --delay-directory-restore -xf "$SDK_ARCHIVE" -C sdk
+          (cd sdk && sha256sum --check - <<'SUMS'
+          f8b24bfd4613325a9b25abd6d912c6174ae3d341a3d1722bdf835cd7f66f39f4  bin/zig
+          d70dcb65c1868db52edeaa4c8d5e8e94e2f5acd49fe1244315e333db2609305e  bin/z_llvm
+          SUMS
+          )
 
       - name: Compile hello with the downloaded driver and provider
         working-directory: ${{ runner.temp }}

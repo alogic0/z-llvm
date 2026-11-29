@@ -8,21 +8,22 @@ Programs that need the system C library or startup objects still use those
 system inputs. [Architecture](docs/architecture.md)
 
 Download the full Zig driver, provider and SDK from the
-[G2 release](https://github.com/alogic0/z-llvm/releases/tag/sdk-0.17.0-g2).
+[G2.1 release](https://github.com/alogic0/z-llvm/releases/tag/sdk-0.17.0-g2.1).
 The [installation and source-build guide](docs/install_toolchain.md) includes checksums and a hello program.
 If you have the SDK installed, [compile a Zig program](#use-the-packaged-compiler).
 From a fresh clone, [build the standalone optimizer](#build-the-standalone-optimizer).
 
 ## Use the packaged compiler
 
-Install the accepted second-generation (G2) archive and keep its two
+Install the G2.1 archive with the original G2 driver and libraries and the
+updated `b2fc2e87` provider. Keep its two
 executables and SDK together. [Archive location, checksum and extraction](docs/install_toolchain.md#install-the-reviewed-archive)
 
 From the repository root, compile and run the checked-in hello program.
 Set `sdk` to your installation directory if you used another location.
 
 ```sh
-sdk="${sdk:-$HOME/zig-zllvm-0.17.0-g2}"
+sdk="${sdk:-$HOME/zig-zllvm-0.17.0-g2.1}"
 "$sdk/bin/zig" build-exe test/zig/integrated/std_debug_hello.zig \
   -O ReleaseFast -target x86_64-linux-gnu -mcpu=baseline \
   -fllvm -fno-libllvm -fno-lld --zllvm-object-provider "$sdk/bin/z_llvm" \
@@ -33,7 +34,7 @@ The program prints `hello` to standard error. To compile your own program,
 replace the fixture path with your `main.zig`. The `-fllvm` flag selects
 Zig's IR builder. The explicit provider optimizes the IR and emits the object,
 and `-fno-lld` selects Zig's native ELF linker.
-[Hello source](test/zig/integrated/std_debug_hello.zig) · [Package checksum and recorded upstream `cat` example](docs/evidence/llvm_free_self_rebuild_20261119.md#using-the-package)
+[Hello source](test/zig/integrated/std_debug_hello.zig) · [Original G2 upstream `cat` example](docs/evidence/llvm_free_self_rebuild_20261119.md#using-the-package)
 
 ## Build the standalone optimizer
 
@@ -84,7 +85,7 @@ A later optimizer change integrated at `b2fc2e87` saved **19.36 minutes
 (39.76%)** per invocation on Zig's complete application IR. The cold builds
 predate that change. [Emission and cold-build results](docs/evidence/whole_object_transfer_20261126.md)
 · [Optimizer results](docs/evidence/optimizer_verification_20261127.md)
-· [Provider candidate for G2](docs/install_toolchain.md#local-provider-candidate-for-g2)
+· [Install the G2.1 SDK](docs/install_toolchain.md#install-the-reviewed-archive)
 · [Generated-program runtime and binary sizes](docs/performance.md)
 
 ## Build and isolated tests

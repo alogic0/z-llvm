@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "run_id": "sdk-0.17.0-g2.1",
+  "command": ["assemble", "G2 SDK", "b2fc2e87 provider"],
+  "source_revision": "b2fc2e875c83def66dc0e9eaa3b8d0e95ef3a446",
+  "compiler": "Zig 0.17.0 G2 driver and libraries, G2-built ReleaseFast b2fc2e87 provider, baseline x86_64-linux-gnu",
+  "inputs": [
+    {"name": "zig-source", "identity": "bd0e36fadb55abd10f502dac3d194488ff861ab8"},
+    {"name": "zig-source-archive", "identity": "922c3208d627a2216f3d0b4731f2d25405a20d6d6ac022feee1d7d862cdc2039"},
+    {"name": "backend-source-archive", "identity": "946950086982f9484ae4786fae65c9b76bcb82ed735d39d86bf19680a0169af0"},
+    {"name": "g2-sdk-archive", "identity": "f7f2c83a43475c775e0da17bec9d8fa88a0d2df696ba395240959488a08270c9"},
+    {"name": "provider-archive", "identity": "d8bc995f7deffeb132d0bd2206062ae242556ed5b46727cb5cb456e73ca77724"},
+    {"name": "zig-executable", "identity": "f8b24bfd4613325a9b25abd6d912c6174ae3d341a3d1722bdf835cd7f66f39f4"},
+    {"name": "z_llvm-executable", "identity": "d70dcb65c1868db52edeaa4c8d5e8e94e2f5acd49fe1244315e333db2609305e"},
+    {"name": "installed-file-ledger", "identity": "fec002325663604a760e8a0e925e9e16ccc288e91869ce36e4dd3721eddda8fc"}
+  ],
+  "result": "The complete G2 release tree with its single bin/z_llvm provider replaced. The 19,502 other installed file records match the G2 ledger.",
+  "artifacts": [{"name": "zig-z_llvm-0.17.0-g2.1-x86_64-linux-gnu.tar.zst", "sha256": "b47594d8a121979620b484d1982331125e414543f20175d5e5e2981aa81409d6", "bytes": 53428619}]
+}
