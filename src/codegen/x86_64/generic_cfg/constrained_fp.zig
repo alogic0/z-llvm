@@ -29,6 +29,7 @@ fn suffix(ty: ir.Type) []const u8 {
     return switch (ty) {
         .float => "f32",
         .double => "f64",
+        .x86_fp80 => "f80",
         .int => if (ty.int == 32) "i32" else "i64",
         else => unreachable,
     };
@@ -65,7 +66,7 @@ fn decode(call: ir.CallInst) !Form {
         const input_count: usize = if (arithmetic or compare) 2 else 1;
         const rounded = arithmetic or op == .sitofp or op == .uitofp or op == .fptrunc;
         const valid = switch (op) {
-            .fadd, .fsub, .fmul, .fdiv => scalar(src) and call.ret_ty.eql(src),
+            .fadd, .fsub, .fmul, .fdiv => (scalar(src) or src == .x86_fp80) and call.ret_ty.eql(src),
             .fcmp, .fcmps => scalar(src) and call.ret_ty.eql(.{ .int = 1 }),
             .fpext => src == .float and call.ret_ty == .double,
             .fptrunc => src == .double and call.ret_ty == .float,
@@ -94,7 +95,26 @@ fn decode(call: ir.CallInst) !Form {
 
 pub fn inspect(call: ir.CallInst) ?Diagnostic {
     _ = decode(call) catch |err| return .{ .unsupported_instruction = @errorName(err) };
+    if (call.ret_ty == .x86_fp80) return .{ .unsupported_type = "constrained-fp-x87-abi" };
     return null;
+}
+
+fn binaryOp(op: Op) ir.BinaryOp {
+    return switch (op) {
+        .fadd => .fadd,
+        .fsub => .fsub,
+        .fmul => .fmul,
+        .fdiv => .fdiv,
+        else => unreachable,
+    };
+}
+
+/// The x87 boundary runs after the optimizer. The metadata has already been
+/// validated when it replaces a call with a private x87 stack operation.
+pub fn extendedBinary(call: ir.CallInst) !?ir.BinaryInst {
+    if (call.ret_ty != .x86_fp80 or !isIntrinsic(call.callee)) return null;
+    const form = try decode(call);
+    return .{ .ty = .x86_fp80, .op = binaryOp(form.op), .lhs = call.args.items[0].value, .rhs = call.args.items[1].value };
 }
 
 test "constrained scalar intrinsic requires exact rounded operation and metadata" {
@@ -127,18 +147,13 @@ test "constrained scalar intrinsic requires exact rounded operation and metadata
 }
 pub fn lower(selector: *Selector, result: ?[]const u8, call: ir.CallInst) !?Diagnostic {
     const form = decode(call) catch |err| return .{ .unsupported_instruction = @errorName(err) };
+    if (call.ret_ty == .x86_fp80) return .{ .unsupported_type = "constrained-fp-x87-abi" };
     const name = result orelse return .{ .unsupported_value = "missing-constrained-fp-result" };
     const a = call.args.items[0];
     const bits: u16 = if (a.ty == .float) 32 else 64;
     return switch (form.op) {
         .fadd, .fsub, .fmul, .fdiv => fp.lowerScalarArithmetic(selector, name, .{
-            .op = switch (form.op) {
-                .fadd => .fadd,
-                .fsub => .fsub,
-                .fmul => .fmul,
-                .fdiv => .fdiv,
-                else => unreachable,
-            },
+            .op = binaryOp(form.op),
             .ty = a.ty,
             .lhs = a.value,
             .rhs = call.args.items[1].value,
@@ -209,4 +224,45 @@ test "constrained scalar keeps a discarded division before a signaling compariso
         else => {},
     };
     try std.testing.expectEqual(@as(usize, 1), compares);
+}
+
+test "constrained extended dso_local function preserves the native ST0 result" {
+    const a = std.testing.allocator;
+    var module = try ir.Module.parse(a,
+        \\target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+        \\target triple = "x86_64-unknown-linux5.10.0-musl"
+        \\declare x86_fp80 @llvm.experimental.constrained.fadd.f80(x86_fp80,x86_fp80,metadata,metadata) #1
+        \\define dso_local x86_fp80 @ldadd(x86_fp80 noundef %0, x86_fp80 noundef %1) local_unnamed_addr #0 {
+        \\  %3 = tail call x86_fp80 @llvm.experimental.constrained.fadd.f80(x86_fp80 %0, x86_fp80 %1, metadata !"round.dynamic", metadata !"fpexcept.strict") #2
+        \\  ret x86_fp80 %3
+        \\}
+        \\define dso_local void @discard(x86_fp80 noundef %0, x86_fp80 noundef %1) local_unnamed_addr #0 {
+        \\  %3 = tail call x86_fp80 @llvm.experimental.constrained.fadd.f80(x86_fp80 %0, x86_fp80 %1, metadata !"round.dynamic", metadata !"fpexcept.strict") #2
+        \\  ret void
+        \\}
+        \\attributes #0 = { strictfp }
+        \\attributes #1 = { strictfp }
+        \\attributes #2 = { strictfp }
+    );
+    defer module.deinit();
+    try module.verify();
+    const ctx: @import("../machine.zig").ReadOnlyModuleContext = .{
+        .globals = module.globals.items,
+        .named_types = module.named_types.items,
+        .target_datalayout = module.target_datalayout,
+    };
+    var machine = @import("../machine.zig").MachineFunction.init("ldadd", .x86_fp80);
+    defer machine.deinit(a);
+    const selected = try @import("../generic_cfg_selector.zig").tryLowerWithContext(a, &machine, module.functions.items[0], &ctx);
+    try std.testing.expectEqual(@import("inspection.zig").SelectionResult.selected, selected);
+    try @import("../verify.zig").verifyFunction(machine);
+    var discarded = @import("../machine.zig").MachineFunction.init("discard", .void);
+    defer discarded.deinit(a);
+    const selected_void = try @import("../generic_cfg_selector.zig").tryLowerWithContext(a, &discarded, module.functions.items[1], &ctx);
+    try std.testing.expectEqual(@import("inspection.zig").SelectionResult.selected, selected_void);
+    for (discarded.instructions.items) |inst| if (inst == .x87_binary_pop) {
+        try std.testing.expect(inst.x87_binary_pop == .add);
+        return;
+    };
+    return error.LostObservableArithmetic;
 }

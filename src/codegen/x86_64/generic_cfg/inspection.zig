@@ -162,7 +162,7 @@ fn valueIsHalfZeroLiteral(value: ir.Value) bool {
 }
 
 fn inspectBinary(binary: ir.BinaryInst) ?Diagnostic {
-    if (binary.abi_x87_operands) return if (binary.ty.eql(.{ .int = 128 }) and
+    if (binary.abi_x87_operands != .none) return if (binary.ty.eql(.{ .int = 128 }) and
         valueIsNamed(binary.lhs) and valueIsNamed(binary.rhs) and
         (binary.op == .fadd or binary.op == .fsub or binary.op == .fmul or binary.op == .fdiv)) null else .{ .unsupported_type = "extended80-arithmetic-carrier" };
     if (isPackedFp2(binary.ty) or isPackedF32x4(binary.ty)) return switch (binary.op) {

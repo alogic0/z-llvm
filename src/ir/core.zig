@@ -511,7 +511,7 @@ pub const FunctionDecl = struct {
 pub const BinaryInst = struct {
     /// Private selector view: low80 bits of i128 operands use x87 arithmetic.
     /// The parser never constructs this physical representation marker.
-    abi_x87_operands: bool = false,
+    abi_x87_operands: enum { none, ordinary, constrained } = .none,
     op: BinaryOp,
     flags: BinaryFlags = .{},
     fp_flags: FastMathFlags = .{},
