@@ -802,6 +802,7 @@ pub const CallInst = struct {
     ret_ty: Type,
     // Private integer payload view; the physical result still occupies ST0.
     abi_x87_return: bool = false,
+    complex_x87_action: enum { none, call_pair, push, pop } = .none,
     callee: []const u8,
     callee_value: ?Value = null,
     callee_function_ty: ?[]const u8 = null,

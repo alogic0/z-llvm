@@ -1,13 +1,14 @@
 //! Path-sensitive x87 depth and ABI return verification.
 const std = @import("std");
 const machine = @import("machine.zig");
+const complex_x87 = @import("generic_cfg/complex_x87.zig");
 
 fn affected(function: machine.MachineFunction) bool {
-    if (function.ret_ty == .x86_fp80) return true;
+    if (complex_x87.returnDepth(function.ret_ty) != 0) return true;
     for (function.instructions.items) |inst| switch (inst) {
         .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0, .x87_st0_i80_rax_rdx, .x87_binary_pop, .x87_sqrt_st0 => return true,
-        .direct_call => |call| if (call.ret_ty == .x86_fp80) return true,
-        .indirect_call_rax => |ty| if (ty == .x86_fp80) return true,
+        .direct_call => |call| if (complex_x87.returnDepth(call.ret_ty) != 0) return true,
+        .indirect_call_rax => |ty| if (complex_x87.returnDepth(ty) != 0) return true,
         else => {},
     };
     return false;
@@ -66,14 +67,14 @@ pub fn verify(function: machine.MachineFunction) !void {
             .x87_sqrt_st0 => if (depth == 0) return error.X87StackUnderflow,
             .direct_call => |call| {
                 if (depth != 0) return error.X87StackNotEmptyAtCall;
-                depth = if (call.ret_ty == .x86_fp80) 1 else 0;
+                depth = complex_x87.returnDepth(call.ret_ty);
             },
             .indirect_call_rax => |ty| {
                 if (depth != 0) return error.X87StackNotEmptyAtCall;
-                depth = if (ty == .x86_fp80) 1 else 0;
+                depth = complex_x87.returnDepth(ty);
             },
             .ret => {
-                if (depth != (if (function.ret_ty == .x86_fp80) @as(u4, 1) else 0)) return error.ReturnRegisterUndefined;
+                if (depth != complex_x87.returnDepth(function.ret_ty)) return error.ReturnRegisterUndefined;
                 continue;
             },
             .ud2 => continue,

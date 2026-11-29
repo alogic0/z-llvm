@@ -767,7 +767,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
                         .split_f64x2 => if (xmm_defined_bits[0] < 64 or xmm_defined_bits[1] < 64) return error.ReturnRegisterUndefined,
                         .gp_f64, .f64_gp => if (!eax_defined or xmm_defined_bits[0] < 64) return error.ReturnRegisterUndefined,
                     }
-                } else if (function.ret_ty != .x86_fp80 and !eax_defined) return error.ReturnRegisterUndefined;
+                } else if (@import("generic_cfg/complex_x87.zig").returnDepth(function.ret_ty) == 0 and !eax_defined) return error.ReturnRegisterUndefined;
                 if (rsp_mod16 != 8) return error.UnbalancedStackFrame;
                 saw_terminator = true;
                 eax_defined = function.ret_ty == .void;
