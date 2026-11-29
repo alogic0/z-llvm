@@ -162,7 +162,7 @@ pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
     }
     if (call.callee_value) |callee| {
         if (callee != .named or callee.named.len == 0 or callee.named[0] == '@' or
-            call.callee_function_ty != null or sysv_abi.callHasScalarSseType(call) or call.ret_ty.eql(.{ .int = 1 }))
+            (!sysv_abi.isUnprototypedIndirectCall(call) and (call.callee_function_ty != null or sysv_abi.callHasScalarSseType(call))) or call.ret_ty.eql(.{ .int = 1 }))
             return .{ .unsupported_value = "composed-block-indirect-call" };
     }
     if (!isDefaultOrFastcc(call.calling_conv) or !sysv_abi.callReturnAttrsSupported(call) or call.raw_args != null or call.operand_bundle != null) {
@@ -259,8 +259,12 @@ pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
     if (indirect_target) |frame| {
         if (needs_alignment) return .{ .no_spill_envelope = "composed-block-indirect-frame" };
         const displacement = std.math.add(u32, try frame.byteOffset(), pushed_bytes) catch return .{ .no_spill_envelope = "composed-block-indirect-offset" };
-        try selector.machine.instructions.append(selector.allocator, .{ .load_stack_disp32_rax = displacement });
-        try selector_state.emitEflagsInstruction(selector, .{ .indirect_call_rax = physical_return }, .clobber);
+        if (sysv_abi.isVariadicCall(call)) {
+            try selector_state.emitEflagsInstruction(selector, .{ .indirect_call_stack = .{ .offset = displacement, .ret_ty = physical_return } }, .clobber);
+        } else {
+            try selector.machine.instructions.append(selector.allocator, .{ .load_stack_disp32_rax = displacement });
+            try selector_state.emitEflagsInstruction(selector, .{ .indirect_call_rax = physical_return }, .clobber);
+        }
     } else if (transaction != null)
         try selector_state.emitEflagsInstruction(selector, .{ .direct_call = .{ .symbol = call.callee, .ret_ty = physical_return } }, .clobber)
     else
@@ -288,6 +292,12 @@ pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
     return null;
 }
 
+fn outgoingSlot(selector: *ComposedBlockSelector, word: usize) ?FrameIndex {
+    var buf: [40]u8 = undefined;
+    const key = std.fmt.bufPrint(&buf, "\x00outgoing.{d}", .{word}) catch unreachable;
+    return selector_state.allocateSpillSlot(selector, key);
+}
+
 fn stageStackArguments(selector: *ComposedBlockSelector, call: ir.CallInst, layout: stack_arguments.Layout, sources: *[stack_arguments.max_stack_words]?FrameIndex) !?Diagnostic {
     for (call.args.items, 0..) |arg, argument_index| {
         const first_word = switch (layout.locations[argument_index]) {
@@ -296,6 +306,18 @@ fn stageStackArguments(selector: *ComposedBlockSelector, call: ir.CallInst, layo
             .register, .pair, .sse => continue,
         };
         const split = layout.locations[argument_index] == .split;
+        if (arg.ty == .float or arg.ty == .double) {
+            const frame = outgoingSlot(selector, first_word) orelse return .{ .no_spill_envelope = "composed-block-call-stack-slots" };
+            const bits: u16 = if (arg.ty == .float) 32 else 64;
+            if (try selector_fp.materializeFpValue(selector, arg.value, .xmm0, bits)) |diagnostic| return diagnostic;
+            const spill: x86_64_machine.Instruction = if (bits == 32)
+                .{ .spill_xmm32_rsp = .{ .reg = .xmm0, .frame_index = frame } }
+            else
+                .{ .spill_xmm64_rsp = .{ .reg = .xmm0, .frame_index = frame } };
+            try selector.machine.instructions.append(selector.allocator, spill);
+            sources[first_word] = frame;
+            continue;
+        }
         const pair = arg.ty.eql(.{ .int = 128 });
         const constant_pair = pair and arg.value == .int;
         const byval = stack_arguments.byvalWords(arg.ty, arg.attrs, selector.module_context);
@@ -313,10 +335,8 @@ fn stageStackArguments(selector: *ComposedBlockSelector, call: ir.CallInst, layo
                 source = .rdi;
             }
             // The physical word also accounts for ABI alignment holes.
-            var key_buffer: [40]u8 = undefined;
             const stack_word = first_word + word - @intFromBool(split);
-            const key = try std.fmt.bufPrint(&key_buffer, "\x00outgoing.{d}", .{stack_word});
-            const frame = selector_state.allocateSpillSlot(selector, key) orelse return .{ .no_spill_envelope = "composed-block-call-stack-slots" };
+            const frame = outgoingSlot(selector, stack_word) orelse return .{ .no_spill_envelope = "composed-block-call-stack-slots" };
             sources[stack_word] = frame;
             if (byval != null) {
                 try selector.machine.instructions.appendSlice(selector.allocator, &.{
@@ -500,6 +520,13 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
     if (transaction) |*active| {
         if (try active.prepareCallBeforeArguments(.clobber)) |diagnostic| return diagnostic;
     } else if (try selector_state.spillLiveCallerClobbersForCall(selector)) |diagnostic| return diagnostic;
+    const indirect_target: ?FrameIndex = if (call.callee_value) |callee|
+        selector_state.preserveIndirectCallTarget(selector, callee) catch |err| switch (err) {
+            error.UnsupportedCodegenValue => return .{ .unsupported_value = "composed-block-indirect-target" },
+            else => return err,
+        }
+    else
+        null;
     var has_vector_abi = sysv_abi.isVector128AbiType(call.ret_ty);
     for (call.args.items) |arg| has_vector_abi = has_vector_abi or sysv_abi.isVector128AbiType(arg.ty);
     var has_pair_argument = false;
@@ -572,7 +599,11 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
     if (sysv_abi.isVariadicCall(call))
         try selector.machine.instructions.append(selector.allocator, .{ .mov_imm_eax = @intCast(plan.counts.sse_args) });
     const physical_return = if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
-    if (transaction != null)
+    if (indirect_target) |frame| {
+        if (selector.stack_frame_bytes == 0) return .{ .no_spill_envelope = "composed-block-indirect-frame" };
+        const displacement = std.math.add(u32, try frame.byteOffset(), pushed_bytes) catch return .{ .no_spill_envelope = "composed-block-indirect-offset" };
+        try selector_state.emitEflagsInstruction(selector, .{ .indirect_call_stack = .{ .offset = displacement, .ret_ty = physical_return } }, .clobber);
+    } else if (transaction != null)
         try selector_state.emitEflagsInstruction(selector, .{ .direct_call = .{ .symbol = call.callee, .ret_ty = physical_return } }, .clobber)
     else
         try selector.machine.instructions.append(selector.allocator, .{ .direct_call = .{ .symbol = call.callee, .ret_ty = physical_return } });

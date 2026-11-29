@@ -66,7 +66,7 @@ fn words(ty: ir.Type) ?usize {
 
 /// Consumers still validate types and attributes. A physical layout does not
 /// itself legalize a scalar width or an unsupported call envelope.
-fn integerLayout(items: anytype) ?Layout {
+fn integerLayout(items: anytype, variadic_call: bool) ?Layout {
     if (items.len > max_arguments) return null;
     var result: Layout = .{ .count = items.len };
     var next_register: usize = 0;
@@ -78,8 +78,13 @@ fn integerLayout(items: anytype) ?Layout {
             continue;
         }
         if (sysv.isScalarSseAbiType(item.ty) or sysv.isVector128AbiType(item.ty)) {
-            // SSE stack overflow remains a separate, closed contract.
-            if (item.abi_x87_memory or next_sse >= 8) return null;
+            if (item.abi_x87_memory) return null;
+            if (next_sse >= 8) {
+                if (!variadic_call or (item.ty != .float and item.ty != .double)) return null;
+                result.locations[index] = .{ .stack = result.stack_words };
+                result.stack_words += 1;
+                continue;
+            }
             result.locations[index] = .{ .sse = next_sse };
             next_sse += 1;
             continue;
@@ -110,12 +115,14 @@ fn integerLayout(items: anytype) ?Layout {
 }
 
 pub fn parameters(function: ir.Function) ?Layout {
-    return integerLayout(function.params.items);
+    return integerLayout(function.params.items, false);
 }
 
 pub fn callLayout(call: ir.CallInst) ?Layout {
     if (call.callee_value != null) {
         if (call.args.items.len > max_indirect_arguments) return null;
+        if (sysv.isUnprototypedIndirectCall(call) and sysv.isSupportedScalarVariadicCall(call))
+            return integerLayout(call.args.items, true);
         var register_words: usize = 0;
         var all_scalar = true;
         for (call.args.items) |arg| {
@@ -126,7 +133,7 @@ pub fn callLayout(call: ir.CallInst) ?Layout {
         // Keep the closed indirect scalar-stack and register-pair bounds.
         if (!all_scalar and register_words > 6) return null;
     }
-    return integerLayout(call.args.items);
+    return integerLayout(call.args.items, sysv.isSupportedScalarVariadicCall(call));
 }
 
 pub fn callCount(call: ir.CallInst) ?usize {

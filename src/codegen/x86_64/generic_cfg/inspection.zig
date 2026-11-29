@@ -357,7 +357,7 @@ fn inspectCall(call: ir.CallInst) ?Diagnostic {
     }
     if (call.callee_value) |callee| {
         if (callee != .named or callee.named.len == 0 or callee.named[0] == '@' or
-            call.callee_function_ty != null or sysv_abi.callHasScalarSseType(call))
+            (!sysv_abi.isUnprototypedIndirectCall(call) and (call.callee_function_ty != null or sysv_abi.callHasScalarSseType(call))))
             return .{ .unsupported_value = "indirect-call" };
     }
     if (call.raw_args != null) return .{ .unsupported_instruction = "raw-call-args" };

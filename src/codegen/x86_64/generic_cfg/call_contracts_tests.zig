@@ -132,3 +132,29 @@ test "call contracts retain module owned function names and reject missing weak 
         }
     }
 }
+
+test "call contracts retain a non-prototype indirect target while setting AL" {
+    const text =
+        \\define i64 @forward(ptr %target, double %x, i64 %y) {
+        \\entry:
+        \\  %r = call i64 (...) %target(double %x, i64 %y)
+        \\  ret i64 %r
+        \\}
+    ;
+    var module = try ir.Module.parse(std.testing.allocator, text);
+    defer module.deinit();
+    try module.verify();
+    const function = module.functions.items[0];
+    var m = machine.MachineFunction.init(function.name, function.ret_ty);
+    defer m.deinit(std.testing.allocator);
+    try std.testing.expectEqual(selector.SelectionResult.selected, try selector.tryLower(std.testing.allocator, &m, function));
+    for (m.instructions.items, 0..) |inst, i| if (inst == .indirect_call_stack) {
+        try std.testing.expect(i > 0);
+        try std.testing.expectEqual(machine.Instruction{ .mov_imm_eax = 1 }, m.instructions.items[i - 1]);
+        const bytes = try encoding.encodeFunction(std.testing.allocator, m);
+        defer std.testing.allocator.free(bytes);
+        try std.testing.expect(std.mem.find(u8, bytes, &.{ 0xff, 0x94, 0x24 }) != null);
+        return;
+    };
+    return error.TestExpectedIndirectCall;
+}

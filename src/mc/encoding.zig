@@ -1885,6 +1885,10 @@ pub fn encodeFunction(allocator: std.mem.Allocator, function: x86_64.MachineFunc
                 try appendI32(&bytes, allocator, 0);
             },
             .indirect_call_rax => try bytes.appendSlice(allocator, &.{ 0xff, 0xd0 }),
+            .indirect_call_stack => |call| {
+                try bytes.appendSlice(allocator, &.{ 0xff, 0x94, 0x24 });
+                try appendU32(&bytes, allocator, call.offset);
+            },
             .tail_jump_rax => try bytes.appendSlice(allocator, &.{ 0xff, 0xe0 }),
             .indirect_jump => |jump| {
                 if (jump.reg == .r8 or jump.reg == .r9) try bytes.append(allocator, 0x41);
@@ -2424,6 +2428,7 @@ pub fn instructionSize(instruction: x86_64.Instruction) u32 {
         .direct_call, .noreturn_direct_call => 5,
         .direct_jump => 5,
         .indirect_call_rax, .tail_jump_rax => 2,
+        .indirect_call_stack => 7,
         .indirect_jump => |jump| if (jump.reg == .r8 or jump.reg == .r9) 3 else 2,
         .cmp_arg8_imm8 => |cmp| if (cmp.reg.needsRex8()) 4 else 3,
         .test_arg8 => |reg| if (reg.needsRex8()) 3 else 2,

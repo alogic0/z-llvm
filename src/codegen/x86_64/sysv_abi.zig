@@ -699,6 +699,16 @@ pub fn isVariadicCall(call: ir.CallInst) bool {
     return if (call.callee_function_ty) |ty| std.mem.indexOf(u8, ty, "...") != null else false;
 }
 
+/// Pre-C23 calls through a function pointer with unspecified parameters
+/// carry only promoted arguments and the SysV vector-register count.
+pub fn isUnprototypedIndirectCall(call: ir.CallInst) bool {
+    const target = call.callee_value orelse return false;
+    if (target != .named or target.named.len == 0 or target.named[0] == '@') return false;
+    const ty = std.mem.trim(u8, call.callee_function_ty orelse return false, " \t");
+    const params = if (ty.len >= 2 and ty[0] == '(' and ty[ty.len - 1] == ')') ty[1 .. ty.len - 1] else ty;
+    return std.mem.eql(u8, std.mem.trim(u8, params, " \t"), "...");
+}
+
 pub fn functionHasVariadicCall(function: ir.Function) bool {
     for (function.blocks.items) |block| for (block.instructions.items) |inst| {
         if (!inst.removed and inst.kind == .call and isVariadicCall(inst.kind.call)) return true;
@@ -709,9 +719,9 @@ pub fn functionHasVariadicCall(function: ir.Function) bool {
 // The fixed parameter types must match the prototype. An unnamed float must
 // already have been promoted to double by the C frontend.
 pub fn isSupportedScalarVariadicCall(call: ir.CallInst) bool {
-    if (!isVariadicCall(call) or call.callee_value != null or call.inline_asm != null or
+    if (!isVariadicCall(call) or (call.callee_value != null and !isUnprototypedIndirectCall(call)) or call.inline_asm != null or
         call.raw_args != null or call.operand_bundle != null or call.ret_attrs != null or
-        call.args.items.len == 0 or call.args.items.len > 16 or
+        call.args.items.len > 16 or
         !(call.ret_ty == .void or call.ret_ty == .ptr or call.ret_ty == .float or call.ret_ty == .double or call.ret_ty.eql(.{ .int = 32 }) or call.ret_ty.eql(.{ .int = 64 }))) return false;
     if (call.calling_conv) |cc| if (!std.mem.eql(u8, cc, "ccc")) return false;
     var ty = std.mem.trim(u8, call.callee_function_ty.?, " \t");

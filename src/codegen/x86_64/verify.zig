@@ -317,7 +317,8 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
         .cvtsi2ss_rdi_xmm0,
         .cvtsi2sd_rdi_xmm0,
         .cvttss2si_xmm0_eax,
-        .cvttsd2si_xmm0_eax, .cvtt_fp_xmm0_rax,
+        .cvttsd2si_xmm0_eax,
+        .cvtt_fp_xmm0_rax,
         .cvtsd2ss_xmm0_xmm0,
         .cvtss2sd_xmm0_xmm0,
         .sqrtss_xmm0,
@@ -475,6 +476,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
         .direct_jump,
         .tail_jump_rax,
         .indirect_call_rax,
+        .indirect_call_stack,
         .noreturn_direct_call,
         .cmp_arg8_imm8,
         .cmp_ecx_imm32,
@@ -586,7 +588,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
                 if (rsp_mod16 != 0) return error.StackSlotWithoutFrame;
                 eax_defined = true;
             },
-            .direct_call => |call| {
+            inline .direct_call, .indirect_call_stack => |call| {
                 if (rsp_mod16 != 0) return error.MisalignedStackBeforeCall;
                 const call_returns_scalar_sse = sysv_abi.isScalarSseAbiType(call.ret_ty) or sysv_abi.isVector128AbiType(call.ret_ty);
                 eax_defined = function.ret_ty == .void or (!call_returns_scalar_sse and call.ret_ty != .void);
@@ -1230,7 +1232,8 @@ fn hasLabel(function: MachineFunction, name: []const u8) bool {
         .cvtsi2ss_rdi_xmm0,
         .cvtsi2sd_rdi_xmm0,
         .cvttss2si_xmm0_eax,
-        .cvttsd2si_xmm0_eax, .cvtt_fp_xmm0_rax,
+        .cvttsd2si_xmm0_eax,
+        .cvtt_fp_xmm0_rax,
         .cvtsd2ss_xmm0_xmm0,
         .cvtss2sd_xmm0_xmm0,
         .sqrtss_xmm0,
@@ -1390,6 +1393,7 @@ fn hasLabel(function: MachineFunction, name: []const u8) bool {
         .direct_jump,
         .tail_jump_rax,
         .indirect_call_rax,
+        .indirect_call_stack,
         .noreturn_direct_call,
         .cmp_arg8_imm8,
         .cmp_ecx_imm32,

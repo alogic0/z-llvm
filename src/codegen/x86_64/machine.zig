@@ -804,6 +804,8 @@ pub const Instruction = union(enum) {
     },
     direct_jump: []const u8,
     indirect_call_rax: ir.Type,
+    /// Read the target from the frame so AL can carry the SysV SSE count.
+    indirect_call_stack: struct { offset: u32, ret_ty: ir.Type },
     noreturn_direct_call: []const u8,
     cmp_arg8_imm8: struct {
         reg: ArgReg,

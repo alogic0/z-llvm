@@ -6,7 +6,7 @@ fn affected(function: machine.MachineFunction) bool {
     if (function.ret_ty == .x86_fp80) return true;
     for (function.instructions.items) |inst| switch (inst) {
         .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0, .x87_st0_i80_rax_rdx, .x87_binary_pop, .x87_sqrt_st0, .x87_compare_pop2, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_xmm0, .x87_store_xmm0 => return true,
-        .direct_call => |call| if (call.ret_ty == .x86_fp80) return true,
+        inline .direct_call, .indirect_call_stack => |call| if (call.ret_ty == .x86_fp80) return true,
         .indirect_call_rax => |ty| if (ty == .x86_fp80) return true,
         else => {},
     };
@@ -68,7 +68,7 @@ pub fn verify(function: machine.MachineFunction) !void {
                 depth -= 1;
             },
             .x87_sqrt_st0 => if (depth == 0) return error.X87StackUnderflow,
-            .direct_call => |call| {
+            inline .direct_call, .indirect_call_stack => |call| {
                 if (depth != 0) return error.X87StackNotEmptyAtCall;
                 depth = if (call.ret_ty == .x86_fp80) 1 else 0;
             },
