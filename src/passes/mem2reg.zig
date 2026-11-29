@@ -31,6 +31,7 @@ fn run(module: *ir.Module, _: *pass_manager.Context) !pass_manager.PassResult {
 }
 
 fn promoteFunction(module: *ir.Module, function_index: usize) !bool {
+    if (ir.operands.hasOpaqueCallOperands(module.functions.items[function_index])) return false;
     var changed = false;
     while (try promoteOneFunctionSlot(module, function_index)) {
         changed = true;
@@ -66,7 +67,7 @@ fn promoteOneFunctionSlot(module: *ir.Module, function_index: usize) !bool {
         if (!instruction.kind.alloca.isSingleObject()) continue;
         const slot = instruction.result orelse continue;
         const allocated_ty = instruction.kind.alloca.allocated_ty;
-        if (!isPromotableStackSlot(function.*, slot, allocated_ty)) continue;
+        if (!isPromotableStackSlot(function.*, null, slot, allocated_ty)) continue;
         const single_store = findSingleStore(function.*, slot) orelse continue;
 
         var dom = try dominator.Dominators.build(module.allocator, function.*);
@@ -84,7 +85,7 @@ fn promoteOneFunctionSlot(module: *ir.Module, function_index: usize) !bool {
         if (!instruction.kind.alloca.isSingleObject()) continue;
         const slot = instruction.result orelse continue;
         const allocated_ty = instruction.kind.alloca.allocated_ty;
-        if (!isPromotableStackSlot(function.*, slot, allocated_ty)) continue;
+        if (!isPromotableStackSlot(function.*, null, slot, allocated_ty)) continue;
 
         try promoteMultiBlockSlot(module, function_index, entry_block_index, instruction_index, slot, allocated_ty);
         return true;
@@ -92,87 +93,32 @@ fn promoteOneFunctionSlot(module: *ir.Module, function_index: usize) !bool {
     return changed;
 }
 
-fn isPromotableStackSlot(function: ir.Function, slot: []const u8, allocated_ty: ir.Type) bool {
-    for (function.blocks.items) |block| {
-        for (block.instructions.items) |instruction| {
+fn isPromotableStackSlot(function: ir.Function, required_block: ?usize, slot: []const u8, allocated_ty: ir.Type) bool {
+    for (function.blocks.items, 0..) |block, block_index| {
+        for (block.instructions.items) |*instruction| {
             if (instruction.removed) continue;
-            if (instruction.result) |result| {
-                if (std.mem.eql(u8, result, slot)) continue;
-            }
-
             switch (instruction.kind) {
                 .load => |load| {
                     if (!isNamed(load.ptr, slot)) continue;
-                    if (load.attrs.isBarrier()) return false;
-                    if (!load.ty.eql(allocated_ty)) return false;
+                    if (load.attrs.isBarrier() or !load.ty.eql(allocated_ty)) return false;
                 },
                 .store => |store| {
                     if (isNamed(store.value, slot)) return false;
                     if (!isNamed(store.ptr, slot)) continue;
-                    if (store.attrs.isBarrier()) return false;
-                    if (!store.ty.eql(allocated_ty)) return false;
+                    if (store.attrs.isBarrier() or !store.ty.eql(allocated_ty)) return false;
                 },
-                .atomicrmw => |atomicrmw| {
-                    if (isNamed(atomicrmw.ptr, slot) or isNamed(atomicrmw.value, slot)) return false;
+                else => {
+                    if (ir.operands.instructionUses(instruction, slot, null).occurrences != 0) return false;
+                    continue;
                 },
-                .cmpxchg => |cmpxchg| {
-                    if (isNamed(cmpxchg.ptr, slot) or isNamed(cmpxchg.expected, slot) or isNamed(cmpxchg.replacement, slot)) return false;
-                },
-                .fence, .extractelement, .insertelement, .shufflevector => {},
-                .extractvalue => |extract| {
-                    if (isNamed(extract.aggregate, slot)) return false;
-                },
-                .insertvalue => |insert| {
-                    if (isNamed(insert.aggregate, slot) or isNamed(insert.value, slot)) return false;
-                },
-                .binary => |binary| {
-                    if (isNamed(binary.lhs, slot) or isNamed(binary.rhs, slot)) return false;
-                },
-                .cast => |cast| {
-                    if (isNamed(cast.value, slot)) return false;
-                },
-                .freeze => |freeze| {
-                    if (isNamed(freeze.value, slot)) return false;
-                },
-                .icmp => |icmp| {
-                    if (isNamed(icmp.lhs, slot) or isNamed(icmp.rhs, slot)) return false;
-                },
-                .fcmp => |fcmp| {
-                    if (isNamed(fcmp.lhs, slot) or isNamed(fcmp.rhs, slot)) return false;
-                },
-                .select => |select| {
-                    if (isNamed(select.cond, slot) or
-                        isNamed(select.true_value, slot) or
-                        isNamed(select.false_value, slot)) return false;
-                },
-                .phi => |phi| for (phi.incoming.items) |incoming| {
-                    if (isNamed(incoming.value, slot)) return false;
-                },
-                .gep => |gep| {
-                    if (isNamed(gep.ptr, slot)) return false;
-                    for (gep.indices.items) |index| {
-                        if (isNamed(index.value, slot)) return false;
-                    }
-                },
-                .call => |call| for (call.args.items) |arg| {
-                    if (isNamed(arg.value, slot)) return false;
-                },
-                .alloca => {},
+            }
+            if (required_block) |required| {
+                if (block_index != required) return false;
             }
         }
-        if (block.terminator) |terminator| switch (terminator) {
-            .ret => |ret| if (ret.value) |value| if (isNamed(value, slot)) return false,
-            .br => {},
-            .@"unreachable" => {},
-            .condbr => |condbr| if (isNamed(condbr.cond, slot)) return false,
-            .indirectbr => |indirectbr| if (isNamed(indirectbr.addr, slot)) return false,
-            .@"switch" => |switch_term| {
-                if (isNamed(switch_term.cond, slot)) return false;
-                for (switch_term.cases.items) |case| {
-                    if (isNamed(case.value, slot)) return false;
-                }
-            },
-        };
+        if (block.terminator) |*terminator| {
+            if (ir.operands.terminatorUses(terminator, slot, null).occurrences != 0) return false;
+        }
     }
     return true;
 }
@@ -346,7 +292,7 @@ fn promoteSingleStoreSlot(function: *ir.Function, alloca_block_index: usize, all
                     const result = instruction.result orelse continue;
                     instruction.removed = true;
                     instruction.replacement = single_store.value;
-                    replaceValue(function, result, single_store.value);
+                    _ = ir.operands.replaceAllUses(function, result, single_store.value);
                 },
                 .binary, .cast, .freeze, .icmp, .fcmp, .select, .phi, .alloca, .store, .atomicrmw, .cmpxchg, .fence, .extractelement, .insertelement, .shufflevector, .extractvalue, .insertvalue, .gep, .call => {},
             }
@@ -461,7 +407,7 @@ fn renameSlot(
                 .binary, .cast, .freeze, .icmp, .fcmp, .select, .phi, .alloca, .atomicrmw, .cmpxchg, .fence, .extractelement, .insertelement, .shufflevector, .extractvalue, .insertvalue, .gep, .call => {},
             }
         }
-        if (replacement) |item| replaceValue(function, item.name, item.value);
+        if (replacement) |item| _ = ir.operands.replaceAllUses(function, item.name, item.value);
     }
 
     const outgoing_value = current_value orelse .undef;
@@ -496,89 +442,7 @@ fn addPhiIncoming(allocator: std.mem.Allocator, function: *ir.Function, block_in
 }
 
 fn isPromotableSingleBlockSlot(function: ir.Function, slot_block_index: usize, slot: []const u8, allocated_ty: ir.Type) bool {
-    for (function.blocks.items, 0..) |block, block_index| {
-        for (block.instructions.items) |instruction| {
-            if (instruction.removed) continue;
-            if (instruction.result) |result| {
-                if (std.mem.eql(u8, result, slot)) continue;
-            }
-
-            switch (instruction.kind) {
-                .load => |load| {
-                    if (!isNamed(load.ptr, slot)) continue;
-                    if (load.attrs.isBarrier()) return false;
-                    if (!load.ty.eql(allocated_ty)) return false;
-                    if (block_index != slot_block_index) return false;
-                },
-                .store => |store| {
-                    if (isNamed(store.value, slot)) return false;
-                    if (!isNamed(store.ptr, slot)) continue;
-                    if (store.attrs.isBarrier()) return false;
-                    if (!store.ty.eql(allocated_ty)) return false;
-                    if (block_index != slot_block_index) return false;
-                },
-                .atomicrmw => |atomicrmw| {
-                    if (isNamed(atomicrmw.ptr, slot) or isNamed(atomicrmw.value, slot)) return false;
-                },
-                .cmpxchg => |cmpxchg| {
-                    if (isNamed(cmpxchg.ptr, slot) or isNamed(cmpxchg.expected, slot) or isNamed(cmpxchg.replacement, slot)) return false;
-                },
-                .fence, .extractelement, .insertelement, .shufflevector => {},
-                .extractvalue => |extract| {
-                    if (isNamed(extract.aggregate, slot)) return false;
-                },
-                .insertvalue => |insert| {
-                    if (isNamed(insert.aggregate, slot) or isNamed(insert.value, slot)) return false;
-                },
-                .binary => |binary| {
-                    if (isNamed(binary.lhs, slot) or isNamed(binary.rhs, slot)) return false;
-                },
-                .cast => |cast| {
-                    if (isNamed(cast.value, slot)) return false;
-                },
-                .freeze => |freeze| {
-                    if (isNamed(freeze.value, slot)) return false;
-                },
-                .icmp => |icmp| {
-                    if (isNamed(icmp.lhs, slot) or isNamed(icmp.rhs, slot)) return false;
-                },
-                .fcmp => |fcmp| {
-                    if (isNamed(fcmp.lhs, slot) or isNamed(fcmp.rhs, slot)) return false;
-                },
-                .select => |select| {
-                    if (isNamed(select.cond, slot) or
-                        isNamed(select.true_value, slot) or
-                        isNamed(select.false_value, slot)) return false;
-                },
-                .phi => |phi| for (phi.incoming.items) |incoming| {
-                    if (isNamed(incoming.value, slot)) return false;
-                },
-                .gep => |gep| {
-                    if (isNamed(gep.ptr, slot)) return false;
-                    for (gep.indices.items) |index| {
-                        if (isNamed(index.value, slot)) return false;
-                    }
-                },
-                .call => |call| for (call.args.items) |arg| {
-                    if (isNamed(arg.value, slot)) return false;
-                },
-                .alloca => {},
-            }
-        }
-        if (block.terminator) |terminator| switch (terminator) {
-            .ret => |ret| if (ret.value) |value| if (isNamed(value, slot)) return false,
-            .br => {},
-            .@"unreachable" => {},
-            .condbr => |condbr| if (isNamed(condbr.cond, slot)) return false,
-            .indirectbr => |indirectbr| if (isNamed(indirectbr.addr, slot)) return false,
-            .@"switch" => |switch_term| {
-                if (isNamed(switch_term.cond, slot)) return false;
-                for (switch_term.cases.items) |case| {
-                    if (isNamed(case.value, slot)) return false;
-                }
-            },
-        };
-    }
+    if (!isPromotableStackSlot(function, slot_block_index, slot, allocated_ty)) return false;
 
     var has_current_value = false;
     for (function.blocks.items[slot_block_index].instructions.items) |instruction| {
@@ -630,94 +494,8 @@ fn promoteSingleBlockSlot(function: *ir.Function, block_index: usize, slot: []co
                 .binary, .cast, .freeze, .icmp, .fcmp, .select, .phi, .alloca, .atomicrmw, .cmpxchg, .fence, .extractelement, .insertelement, .shufflevector, .extractvalue, .insertvalue, .gep, .call => {},
             }
         }
-        if (replacement) |item| replaceValue(function, item.name, item.value);
+        if (replacement) |item| _ = ir.operands.replaceAllUses(function, item.name, item.value);
     }
-}
-
-fn replaceValue(function: *ir.Function, name: []const u8, replacement: ir.Value) void {
-    for (function.blocks.items) |*block| {
-        for (block.instructions.items) |*instruction| {
-            if (instruction.removed) continue;
-            switch (instruction.kind) {
-                .binary => |*binary| {
-                    binary.lhs = replaceOperand(binary.lhs, name, replacement);
-                    binary.rhs = replaceOperand(binary.rhs, name, replacement);
-                },
-                .cast => |*cast| cast.value = replaceOperand(cast.value, name, replacement),
-                .freeze => |*freeze| freeze.value = replaceOperand(freeze.value, name, replacement),
-                .icmp => |*icmp| {
-                    icmp.lhs = replaceOperand(icmp.lhs, name, replacement);
-                    icmp.rhs = replaceOperand(icmp.rhs, name, replacement);
-                },
-                .fcmp => |*fcmp| {
-                    fcmp.lhs = replaceOperand(fcmp.lhs, name, replacement);
-                    fcmp.rhs = replaceOperand(fcmp.rhs, name, replacement);
-                },
-                .select => |*select| {
-                    select.cond = replaceOperand(select.cond, name, replacement);
-                    select.true_value = replaceOperand(select.true_value, name, replacement);
-                    select.false_value = replaceOperand(select.false_value, name, replacement);
-                },
-                .phi => |*phi| for (phi.incoming.items) |*incoming| {
-                    incoming.value = replaceOperand(incoming.value, name, replacement);
-                },
-                .alloca => |*alloca| if (alloca.count) |*count| {
-                    count.value = replaceOperand(count.value, name, replacement);
-                },
-                .load => |*load| load.ptr = replaceOperand(load.ptr, name, replacement),
-                .store => |*store| {
-                    store.value = replaceOperand(store.value, name, replacement);
-                    store.ptr = replaceOperand(store.ptr, name, replacement);
-                },
-                .atomicrmw => |*atomicrmw| {
-                    atomicrmw.ptr = replaceOperand(atomicrmw.ptr, name, replacement);
-                    atomicrmw.value = replaceOperand(atomicrmw.value, name, replacement);
-                },
-                .cmpxchg => |*cmpxchg| {
-                    cmpxchg.ptr = replaceOperand(cmpxchg.ptr, name, replacement);
-                    cmpxchg.expected = replaceOperand(cmpxchg.expected, name, replacement);
-                    cmpxchg.replacement = replaceOperand(cmpxchg.replacement, name, replacement);
-                },
-                .fence, .extractelement, .insertelement, .shufflevector => {},
-                .extractvalue => |*extract| extract.aggregate = replaceOperand(extract.aggregate, name, replacement),
-                .insertvalue => |*insert| {
-                    insert.aggregate = replaceOperand(insert.aggregate, name, replacement);
-                    insert.value = replaceOperand(insert.value, name, replacement);
-                },
-                .gep => |*gep| {
-                    gep.ptr = replaceOperand(gep.ptr, name, replacement);
-                    for (gep.indices.items) |*index| {
-                        index.value = replaceOperand(index.value, name, replacement);
-                    }
-                },
-                .call => |*call| for (call.args.items) |*arg| {
-                    arg.value = replaceOperand(arg.value, name, replacement);
-                },
-            }
-        }
-        if (block.terminator) |*terminator| switch (terminator.*) {
-            .ret => |*ret| {
-                if (ret.value) |value| ret.value = replaceOperand(value, name, replacement);
-            },
-            .br => {},
-            .@"unreachable" => {},
-            .condbr => |*condbr| condbr.cond = replaceOperand(condbr.cond, name, replacement),
-            .indirectbr => |*indirectbr| indirectbr.addr = replaceOperand(indirectbr.addr, name, replacement),
-            .@"switch" => |*switch_term| {
-                switch_term.cond = replaceOperand(switch_term.cond, name, replacement);
-                for (switch_term.cases.items) |*case| {
-                    case.value = replaceOperand(case.value, name, replacement);
-                }
-            },
-        };
-    }
-}
-
-fn replaceOperand(value: ir.Value, name: []const u8, replacement: ir.Value) ir.Value {
-    return switch (value) {
-        .int, .fp, .undef, .poison, .null_value, .zero_initializer, .vector, .constant_expr => value,
-        .named => |value_name| if (std.mem.eql(u8, value_name, name)) replacement else value,
-    };
 }
 
 fn isNamed(value: ir.Value, name: []const u8) bool {

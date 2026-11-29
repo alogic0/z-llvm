@@ -68,6 +68,16 @@ fn supportedReturnPrefix(attrs: ?[]const u8) bool {
     return true;
 }
 
+fn signedConversion(c: ir.CastInst) bool {
+    const ty = if (c.op == .sitofp and c.to_ty == .x86_fp80)
+        c.from_ty
+    else if (c.op == .fptosi and c.from_ty == .x86_fp80)
+        c.to_ty
+    else
+        return false;
+    return ty.eql(.{ .int = 32 }) or ty.eql(.{ .int = 64 });
+}
+
 fn callForm(call: ir.CallInst) !bool {
     if (constrained_fp.isIntrinsic(call.callee)) {
         _ = (try constrained_fp.extendedOperation(call)) orelse return false;
@@ -79,7 +89,7 @@ fn callForm(call: ir.CallInst) !bool {
     if (ir.identifiers.eql(call.callee, "llvm.sqrt.f80"))
         return @import("extended_math_intrinsics.zig").ordinaryOperation(call, .x86_fp80, 80, true) != null;
     if (!helpers.isDefaultOrFastcc(call.calling_conv) or call.callee_value != null or
-        call.callee_function_ty != null or call.inline_asm != null or call.raw_args != null or
+        (call.callee_function_ty != null and !sysv.isSupportedScalarVariadicCall(call)) or call.inline_asm != null or call.raw_args != null or
         call.operand_bundle != null or std.mem.startsWith(u8, call.callee, "llvm.")) return false;
     if (call.ret_ty != .x86_fp80 and call.ret_ty != .void and call.ret_ty != .ptr and call.ret_ty != .int and
         !sysv.isScalarSseAbiType(call.ret_ty) and !sysv.isVector128AbiType(call.ret_ty)) return false;
@@ -168,7 +178,7 @@ fn eligible(function: ir.Function, context: ?*const machine.ReadOnlyModuleContex
                 found = true;
             },
             .cast => |c| if (c.from_ty == .x86_fp80 or c.to_ty == .x86_fp80) {
-                if (c.op != .bitcast or !(c.from_ty.eql(carrier) or c.to_ty.eql(carrier))) return false;
+                if (!signedConversion(c) and (c.op != .bitcast or !(c.from_ty.eql(carrier) or c.to_ty.eql(carrier)))) return false;
                 if (c.from_ty == .x86_fp80) _ = value(c.value) catch return false;
                 found = true;
             },
@@ -288,7 +298,8 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                     changed = true;
                 },
                 .cast => |c| if (c.from_ty == .x86_fp80 or c.to_ty == .x86_fp80) {
-                    if (c.abi_x87_conversion) {
+                    if (c.abi_x87_conversion or signedConversion(c)) {
+                        copy.kind.cast.abi_x87_conversion = true;
                         try candidate.begin(&block, block_index, instruction_index);
                         const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial };
                         if (c.from_ty == .x86_fp80) {
@@ -317,12 +328,12 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                 },
                 .call => |call| if (touches(inst)) {
                     const native_sqrt = ir.identifiers.eql(call.callee, "llvm.sqrt.f80");
-                    if (native_sqrt) try candidate.begin(&block, block_index, instruction_index);
+                    if (native_sqrt or call.complex_x87_action == .push) try candidate.begin(&block, block_index, instruction_index);
                     const b: Builder = .{ .allocator = allocator, .function = function, .block = &block, .serial = &serial };
                     copy.kind.call.args = try call.args.clone(allocator);
                     for (copy.kind.call.args.items) |*arg| if (arg.ty == .x86_fp80) {
                         arg.ty = carrier;
-                        arg.value = if (native_sqrt) try b.returnValue(arg.value) else try value(arg.value);
+                        arg.value = if (native_sqrt or call.complex_x87_action == .push) try b.returnValue(arg.value) else try value(arg.value);
                         arg.abi_x87_memory = true;
                     };
                     if (call.ret_ty == .x86_fp80) {

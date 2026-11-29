@@ -709,6 +709,11 @@ pub fn isUnprototypedIndirectCall(call: ir.CallInst) bool {
     return std.mem.eql(u8, std.mem.trim(u8, params, " \t"), "...");
 }
 
+fn x87Argument(arg: ir.CallArg) bool {
+    return arg.ty == .x86_fp80 or
+        (arg.abi_x87_memory and (arg.ty.eql(.{ .int = 80 }) or arg.ty.eql(.{ .int = 128 })));
+}
+
 pub fn functionHasVariadicCall(function: ir.Function) bool {
     for (function.blocks.items) |block| for (block.instructions.items) |inst| {
         if (!inst.removed and inst.kind == .call and isVariadicCall(inst.kind.call)) return true;
@@ -738,7 +743,7 @@ pub fn isSupportedScalarVariadicCall(call: ir.CallInst) bool {
         }
         if (fixed >= call.args.items.len) return false;
         const expected = call.args.items[fixed].ty;
-        const spelling: []const u8 = switch (expected) {
+        const spelling: []const u8 = if (x87Argument(call.args.items[fixed])) "x86_fp80" else switch (expected) {
             .ptr => "ptr",
             .float => "float",
             .double => "double",
@@ -754,7 +759,7 @@ pub fn isSupportedScalarVariadicCall(call: ir.CallInst) bool {
     }
     if (!variadic) return false;
     for (call.args.items, 0..) |arg, i| {
-        if (!(arg.ty == .ptr or arg.ty == .double or (arg.ty == .float and i < fixed) or arg.ty.eql(.{ .int = 32 }) or arg.ty.eql(.{ .int = 64 }))) return false;
+        if (!(arg.ty == .ptr or arg.ty == .double or (arg.ty == .float and i < fixed) or arg.ty.eql(.{ .int = 32 }) or arg.ty.eql(.{ .int = 64 }) or x87Argument(arg))) return false;
         rejectUnsupportedCallArgAttrs(arg) catch return false;
     }
     return true;

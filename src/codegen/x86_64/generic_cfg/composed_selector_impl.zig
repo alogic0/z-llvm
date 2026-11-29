@@ -668,7 +668,9 @@ fn lowerObservedBinary(selector: *ComposedBlockSelector, instruction: ir.Instruc
 
 fn lowerObservedCast(selector: *ComposedBlockSelector, instruction: ir.Instruction) !?Diagnostic {
     const cast = instruction.kind.cast;
-    const diagnostic = if (cast.from_ty == .vector or cast.to_ty == .vector)
+    const diagnostic = if (cast.abi_x87_conversion and cast.op == .fptosi)
+        try (@import("extended80_conversions.zig").castValue(selector, instruction.result orelse return .{ .unsupported_value = "stage2-x87-missing-result" }, cast) catch |err| instructionValueError(selector, err, "stage2-x87-cast-value"))
+    else if (cast.from_ty == .vector or cast.to_ty == .vector)
         try (selector_vector.lowerCast(selector, instruction.result, cast) catch |err| instructionValueError(selector, err, "stage2-vector-cast-value"))
     else if (cast.op == .sitofp or cast.op == .uitofp)
         try (selector_conversion.lowerIntToFpCast(selector, instruction.result, cast) catch |err| instructionValueError(selector, err, "stage2-int-fp-cast-value"))

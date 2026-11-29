@@ -1,13 +1,14 @@
 //! Path-sensitive x87 depth and ABI return verification.
 const std = @import("std");
 const machine = @import("machine.zig");
+const complex_x87 = @import("generic_cfg/complex_x87.zig");
 
 fn affected(function: machine.MachineFunction) bool {
-    if (function.ret_ty == .x86_fp80) return true;
+    if (complex_x87.returnDepth(function.ret_ty) != 0) return true;
     for (function.instructions.items) |inst| switch (inst) {
-        .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0, .x87_st0_i80_rax_rdx, .x87_binary_pop, .x87_sqrt_st0, .x87_compare_pop2, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_xmm0, .x87_store_xmm0 => return true,
-        inline .direct_call, .indirect_call_stack => |call| if (call.ret_ty == .x86_fp80) return true,
-        .indirect_call_rax => |ty| if (ty == .x86_fp80) return true,
+        inline .direct_call, .indirect_call_stack => |call| if (complex_x87.returnDepth(call.ret_ty) != 0) return true,
+        .indirect_call_rax => |ty| if (complex_x87.returnDepth(ty) != 0) return true,
+        .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0, .x87_st0_i80_rax_rdx, .x87_binary_pop, .x87_sqrt_st0, .x87_compare_pop2, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_rax_i64, .x87_load_xmm0, .x87_truncate_integer, .x87_store_xmm0 => return true,
         else => {},
     };
     return false;
@@ -51,11 +52,11 @@ pub fn verify(function: machine.MachineFunction) !void {
         const index = flow.queue.items[cursor];
         var depth = flow.states[index].?;
         switch (function.instructions.items[index]) {
-            .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0, .x87_load_eax_i32, .x87_load_xmm0 => {
+            .fneg_x86_fp80_stack8_st0, .i80_rax_rdx_st0, .x87_load_eax_i32, .x87_load_rax_i64, .x87_load_xmm0 => {
                 if (depth == 8) return error.X87StackOverflow;
                 depth += 1;
             },
-            .x87_st0_i80_rax_rdx, .x87_store_tbyte_rcx, .x87_store_xmm0 => {
+            .x87_st0_i80_rax_rdx, .x87_store_tbyte_rcx, .x87_truncate_integer, .x87_store_xmm0 => {
                 if (depth == 0) return error.X87StackUnderflow;
                 depth -= 1;
             },
@@ -70,14 +71,14 @@ pub fn verify(function: machine.MachineFunction) !void {
             .x87_sqrt_st0 => if (depth == 0) return error.X87StackUnderflow,
             inline .direct_call, .indirect_call_stack => |call| {
                 if (depth != 0) return error.X87StackNotEmptyAtCall;
-                depth = if (call.ret_ty == .x86_fp80) 1 else 0;
+                depth = complex_x87.returnDepth(call.ret_ty);
             },
             .indirect_call_rax => |ty| {
                 if (depth != 0) return error.X87StackNotEmptyAtCall;
-                depth = if (ty == .x86_fp80) 1 else 0;
+                depth = complex_x87.returnDepth(ty);
             },
             .ret => {
-                if (depth != (if (function.ret_ty == .x86_fp80) @as(u4, 1) else 0)) return error.ReturnRegisterUndefined;
+                if (depth != complex_x87.returnDepth(function.ret_ty)) return error.ReturnRegisterUndefined;
                 continue;
             },
             .ud2 => continue,

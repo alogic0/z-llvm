@@ -228,6 +228,19 @@ pub fn functionUses(function: *const ir.Function, name: []const u8, expected_typ
     return uses;
 }
 
+/// Debug intrinsic arguments and operand bundles may refer to local SSA values
+/// through text that replaceAllUses cannot rewrite.
+pub fn hasOpaqueCallOperands(function: ir.Function) bool {
+    for (function.blocks.items) |block| {
+        for (block.instructions.items) |inst| {
+            if (inst.removed or inst.kind != .call) continue;
+            const call = inst.kind.call;
+            if (call.raw_args != null or call.operand_bundle != null) return true;
+        }
+    }
+    return false;
+}
+
 pub const ReplacementResult = struct {
     replaced: usize = 0,
     coverage: Coverage = .{},

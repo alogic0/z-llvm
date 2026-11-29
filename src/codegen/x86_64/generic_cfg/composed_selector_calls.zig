@@ -85,6 +85,7 @@ fn isColdAssumeBundle(bundle: []const u8) bool {
 }
 
 pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir.CallInst) !?Diagnostic {
+    if (call.complex_x87_action == .pop or call.complex_x87_action == .push) return @import("complex_x87.zig").transfer(selector, result, call);
     if (@import("constrained_fp.zig").isIntrinsic(call.callee)) return @import("constrained_fp.zig").lower(selector, result, call);
     if (!selector.terminal_tail_call) {
         if (call.va_arg) return .{ .no_emitter = "va-arg-requires-lowering" };
@@ -255,7 +256,7 @@ pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
         // MOV leaves condition flags unchanged and supplies the SysV AL count.
         try selector.machine.instructions.append(selector.allocator, .{ .mov_imm_eax = 0 });
     }
-    const physical_return = if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
+    const physical_return = if (call.complex_x87_action == .call_pair) @import("complex_x87.zig").pair_type else if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
     if (indirect_target) |frame| {
         if (needs_alignment) return .{ .no_spill_envelope = "composed-block-indirect-frame" };
         const displacement = std.math.add(u32, try frame.byteOffset(), pushed_bytes) catch return .{ .no_spill_envelope = "composed-block-indirect-offset" };
@@ -598,7 +599,7 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
     const pushed_bytes = try pushStackArguments(selector, stack_sources[0..stack_count]);
     if (sysv_abi.isVariadicCall(call))
         try selector.machine.instructions.append(selector.allocator, .{ .mov_imm_eax = @intCast(plan.counts.sse_args) });
-    const physical_return = if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
+    const physical_return = if (call.complex_x87_action == .call_pair) @import("complex_x87.zig").pair_type else if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
     if (indirect_target) |frame| {
         if (selector.stack_frame_bytes == 0) return .{ .no_spill_envelope = "composed-block-indirect-frame" };
         const displacement = std.math.add(u32, try frame.byteOffset(), pushed_bytes) catch return .{ .no_spill_envelope = "composed-block-indirect-offset" };
@@ -710,6 +711,19 @@ fn lowerSystemAssembly(selector: *ComposedBlockSelector, result: ?[]const u8, ca
         try definition.commit();
         return null;
     }
+    if (operation == .tied_word_barrier) {
+        // The opaque read/write operand must survive IR optimization. The
+        // empty machine template leaves the input register value intact.
+        const name = result orelse return null;
+        const input = call.args.items[0].value;
+        var definition = try selector_state.AccumulatorDefinitionTransaction.begin(selector);
+        defer definition.deinit();
+        if (try definition.prepare(.preserve, accumulatorInputDisplacement(selector, input, .spill_live))) |diag| return diag;
+        try definition.materialize(input, .fullRax());
+        try definition.define(name, .fullRax());
+        try definition.commit();
+        return null;
+    }
     if (operation == .valgrind_client_request) {
         const name = result orelse return .{ .unsupported_value = "inline-asm-result" };
         for (call.args.items) |arg| if (arg.value != .named) return .{ .no_emitter = "inline-asm-client-request-literal" };
@@ -764,7 +778,7 @@ fn lowerSystemAssembly(selector: *ComposedBlockSelector, result: ?[]const u8, ca
     } else if (try selector_state.spillLiveCallerClobbersForCall(selector)) |diagnostic| return diagnostic;
     if (try selector_state.preserveFixedCallInputs(selector, call)) |diagnostic| return diagnostic;
     switch (operation) {
-        .compiler_barrier, .spin_pause, .halt, .locked_stack_barrier, .unsigned_divide, .valgrind_client_request, .read_thread_pointer => unreachable,
+        .compiler_barrier, .tied_word_barrier, .spin_pause, .halt, .locked_stack_barrier, .unsigned_divide, .valgrind_client_request, .read_thread_pointer => unreachable,
         .munmap_exit => {
             for (call.args.items, [_]ArgReg{ .rdi, .rsi }) |arg, reg| {
                 if (try lowerDirectCallArg(selector, arg, reg)) |diagnostic| return diagnostic;

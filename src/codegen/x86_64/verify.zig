@@ -346,6 +346,8 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
         .x87_compare_pop2,
         .x87_store_tbyte_rcx,
         .x87_load_eax_i32,
+        .x87_load_rax_i64,
+        .x87_truncate_integer,
         .x87_load_xmm0,
         .x87_store_xmm0,
         .x87_sqrt_st0,
@@ -525,8 +527,8 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
         if (returns_scalar_sse and xmm_defined_bits[0] >= (if (function.ret_ty == .half) @as(u16, 16) else if (function.ret_ty == .float) @as(u16, 32) else @as(u16, 64))) xmm0_defined = true;
         switch (instruction) {
             .i80_rax_rdx_st0 => {},
-            .x87_st0_i80_rax_rdx => eax_defined = true,
-            .x87_binary_pop, .x87_sqrt_st0, .x87_compare_pop2, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_xmm0, .x87_store_xmm0 => {},
+            .x87_st0_i80_rax_rdx, .x87_truncate_integer => eax_defined = true,
+            .x87_binary_pop, .x87_sqrt_st0, .x87_compare_pop2, .x87_store_tbyte_rcx, .x87_load_eax_i32, .x87_load_rax_i64, .x87_load_xmm0, .x87_store_xmm0 => {},
             .pause, .hlt, .lock_or_zero_rsp => {},
             .stack_guard_save, .stack_guard_check => if (rsp_mod16 != 0) return error.UnalignedStackGuardFrame,
             .read_thread_pointer_rax, .linux_clone_trampoline, .linux_syscall, .register_snapshot_rdi, .cpuid_packed, .xgetbv_eax => eax_defined = true,
@@ -774,7 +776,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
                         .split_f64x2 => if (xmm_defined_bits[0] < 64 or xmm_defined_bits[1] < 64) return error.ReturnRegisterUndefined,
                         .gp_f64, .f64_gp => if (!eax_defined or xmm_defined_bits[0] < 64) return error.ReturnRegisterUndefined,
                     }
-                } else if (function.ret_ty != .x86_fp80 and !eax_defined) return error.ReturnRegisterUndefined;
+                } else if (@import("generic_cfg/complex_x87.zig").returnDepth(function.ret_ty) == 0 and !eax_defined) return error.ReturnRegisterUndefined;
                 if (rsp_mod16 != 8) return error.UnbalancedStackFrame;
                 saw_terminator = true;
                 eax_defined = function.ret_ty == .void;
@@ -1261,6 +1263,8 @@ fn hasLabel(function: MachineFunction, name: []const u8) bool {
         .x87_compare_pop2,
         .x87_store_tbyte_rcx,
         .x87_load_eax_i32,
+        .x87_load_rax_i64,
+        .x87_truncate_integer,
         .x87_load_xmm0,
         .x87_store_xmm0,
         .x87_sqrt_st0,

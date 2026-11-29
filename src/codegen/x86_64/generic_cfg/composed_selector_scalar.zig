@@ -944,7 +944,8 @@ pub fn lowerBinaryImmediateLhs(selector: *ComposedBlockSelector, result_name: []
 
 pub fn lowerIntToPtr(selector: *ComposedBlockSelector, result: ?[]const u8, cast: ir.CastInst) !?Diagnostic {
     const result_name = result orelse return .{ .unsupported_value = "composed-block-missing-result" };
-    if (cast.op != .inttoptr or !cast.from_ty.eql(.{ .int = 64 }) or cast.to_ty != .ptr or cast.value != .named or cast.flags.any())
+    if (cast.op != .inttoptr or !cast.from_ty.eql(.{ .int = 64 }) or cast.to_ty != .ptr or
+        (cast.value != .named and cast.value != .int) or cast.flags.any())
         return .{ .no_emitter = "composed-block-inttoptr-form" };
     const text = if (selector.module_context) |context| context.target_datalayout else null;
     const layout = target.DataLayout.parse(text orelse "") catch return .{ .no_emitter = "composed-block-inttoptr-layout" };
