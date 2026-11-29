@@ -84,30 +84,21 @@ fn run(module: *ir.Module, _: *pass_manager.Context) !pass_manager.PassResult {
 
             if (block.terminator) |*terminator| switch (terminator.*) {
                 .ret => |*ret| {
-                    if (ret.value) |value| ret.value = resolveValue(aliases, value);
+                    if (ret.value) |value| ret.value = ir.operands.resolveAlias(aliases, value);
                 },
                 .br => {},
                 .@"unreachable" => {},
-                .condbr => |*condbr| condbr.cond = resolveValue(aliases, condbr.cond),
-                .indirectbr => |*indirectbr| indirectbr.addr = resolveValue(aliases, indirectbr.addr),
+                .condbr => |*condbr| condbr.cond = ir.operands.resolveAlias(aliases, condbr.cond),
+                .indirectbr => |*indirectbr| indirectbr.addr = ir.operands.resolveAlias(aliases, indirectbr.addr),
                 .@"switch" => |*switch_term| {
-                    switch_term.cond = resolveValue(aliases, switch_term.cond);
+                    switch_term.cond = ir.operands.resolveAlias(aliases, switch_term.cond);
                     for (switch_term.cases.items) |*case| {
-                        case.value = resolveValue(aliases, case.value);
+                        case.value = ir.operands.resolveAlias(aliases, case.value);
                     }
                 },
             };
         }
-        // PHI backedges and non-topological block order can refer to a fold
-        // discovered later. Rewrite the complete live function after collecting
-        // aliases, resolving chains before use counting or verification.
-        const mapper = AliasResolver{ .aliases = aliases };
-        for (function.blocks.items) |*block| {
-            for (block.instructions.items) |*instruction| {
-                if (!instruction.removed) _ = try ir.operands.instruction(instruction, mapper);
-            }
-            if (block.terminator) |*term| _ = try ir.operands.terminator(term, mapper);
-        }
+        ir.operands.resolveFunctionAliases(function, aliases);
         changed = try removeTriviallyDeadInstructions(module.allocator, function) or changed;
     }
     return if (changed) .changed else .unchanged;
@@ -243,23 +234,6 @@ fn canonicalizeStrictSelfFcmp(fcmp: *ir.FcmpInst) bool {
     fcmp.rhs = zero;
     return true;
 }
-
-fn resolveValue(aliases: std.StringHashMap(ir.Value), value: ir.Value) ir.Value {
-    var result = value;
-    var remaining = aliases.count();
-    while (result == .named and remaining != 0) : (remaining -= 1) {
-        result = aliases.get(result.named) orelse break;
-    }
-    return result;
-}
-
-const AliasResolver = struct {
-    pub const Error = error{};
-    aliases: std.StringHashMap(ir.Value),
-    pub fn visit(resolver: AliasResolver, value: *ir.Value, _: ir.Type) Error!void {
-        value.* = resolveValue(resolver.aliases, value.*);
-    }
-};
 
 fn fold(instruction: ir.Instruction) ?ir.Value {
     return inst_simplify.simplify(instruction);

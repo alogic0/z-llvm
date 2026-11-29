@@ -61,6 +61,7 @@ fn eliminateFunction(allocator: std.mem.Allocator, module: ir.Module, function: 
     defer graph.deinit();
 
     var changed = try visitBlock(allocator, module, function, dom, graph, memory.getWalker(), &aliases, &available, &stores, 0);
+    ir.operands.resolveFunctionAliases(function, aliases);
     changed = try removeUnusedCseCandidates(allocator, module, function) or changed;
     return changed;
 }

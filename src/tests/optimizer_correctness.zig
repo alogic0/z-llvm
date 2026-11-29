@@ -370,3 +370,23 @@ test "optimizer review: globalopt treats opaque instruction references as escape
         try std.testing.expect(module.functions.items[0].blocks.items[0].terminator.?.ret.value.?.eql(.{ .named = "v" }));
     }
 }
+
+test "early-cse remaps a PHI incoming edge from a later dominator subtree" {
+    var module = try optimize(
+        \\define i32 @pick(i32 %input, i1 %condition) {
+        \\entry:
+        \\  %base = and i32 %input, 255
+        \\  br i1 %condition, label %arm, label %join
+        \\join:
+        \\  %x = phi i32 [ 1000, %entry ], [ %duplicate, %arm ]
+        \\  ret i32 %x
+        \\arm:
+        \\  %duplicate = and i32 %input, 255
+        \\  br label %join
+        \\}
+    , "early-cse");
+    defer module.deinit();
+    const f = module.functions.items[0];
+    try std.testing.expect(f.blocks.items[2].instructions.items[0].removed);
+    try std.testing.expect(f.blocks.items[1].instructions.items[0].kind.phi.incoming.items[1].value.eql(.{ .named = "base" }));
+}

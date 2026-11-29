@@ -263,3 +263,35 @@ pub fn replaceAllUses(function: *ir.Function, name: []const u8, replacement: ir.
     }
     return result;
 }
+
+pub fn resolveAlias(aliases: std.StringHashMap(ir.Value), value: ir.Value) ir.Value {
+    var result = value;
+    var remaining = aliases.count();
+    while (result == .named and remaining != 0) : (remaining -= 1) {
+        result = aliases.get(result.named) orelse break;
+    }
+    return result;
+}
+
+const AliasResolver = struct {
+    pub const Error = error{};
+    aliases: std.StringHashMap(ir.Value),
+
+    pub fn visit(resolver: AliasResolver, value: *ir.Value, _: ir.Type) Error!void {
+        value.* = resolveAlias(resolver.aliases, value.*);
+    }
+};
+
+/// A PHI incoming edge can refer to an alias established later in a block
+/// traversal, including at a loop backedge. Finish rewriting before counting
+/// uses or removing the definitions.
+pub fn resolveFunctionAliases(function: *ir.Function, aliases: std.StringHashMap(ir.Value)) void {
+    if (aliases.count() == 0) return;
+    const mapper: AliasResolver = .{ .aliases = aliases };
+    for (function.blocks.items) |*block| {
+        for (block.instructions.items) |*inst| {
+            if (!inst.removed) _ = instruction(inst, mapper) catch unreachable;
+        }
+        if (block.terminator) |*term| _ = terminator(term, mapper) catch unreachable;
+    }
+}
