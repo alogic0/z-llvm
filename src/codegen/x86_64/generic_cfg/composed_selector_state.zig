@@ -2202,7 +2202,11 @@ pub fn emitValueIntoEax(selector: *ComposedBlockSelector, value: ir.Value) !void
 
 pub fn emitValueIntoRax(selector: *ComposedBlockSelector, value: ir.Value) !void {
     switch (value) {
-        .int => return error.UnsupportedCodegenValue,
+        .int => |int| {
+            const immediate = try composed_helpers.i64Value(int);
+            try clobberAccumulator(selector);
+            try selector.machine.instructions.append(selector.allocator, .{ .mov_imm_rax = immediate });
+        },
         .named => {
             const loc = resolveValue(selector, value) orelse return error.UnsupportedCodegenValue;
             switch (loc) {

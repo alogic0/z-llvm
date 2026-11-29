@@ -75,16 +75,26 @@ test "generic cfg selector executes signed and unsigned integer to FP conversion
         .{ .op = .uitofp, .bits = 64, .raw = 0xffff_ffff_ffff_ffff, .f32_bits = 0x5f80_0000, .f64_bits = 0x43f0_0000_0000_0000 },
     };
 
-    for (cases) |case| try expectConversion(case);
+    for (cases) |case| {
+        try expectConversion(case, "%raw");
+        if (case.bits == 64) {
+            var buf: [40]u8 = undefined;
+            const literal = if (case.op == .sitofp)
+                try std.fmt.bufPrint(&buf, "{d}", .{@as(i64, @bitCast(case.raw))})
+            else
+                try std.fmt.bufPrint(&buf, "{d}", .{case.raw});
+            try expectConversion(case, literal);
+        }
+    }
 }
 
-fn expectConversion(case: ConversionCase) !void {
+fn expectConversion(case: ConversionCase, operand: []const u8) !void {
     const input = if (case.bits == 64)
         try std.fmt.allocPrint(std.testing.allocator,
             \\define void @convert(ptr %out, i64 %raw) {{
             \\entry:
-            \\  %f = {s} i64 %raw to float
-            \\  %d = {s} i64 %raw to double
+            \\  %f = {0s} i64 {1s} to float
+            \\  %d = {0s} i64 {1s} to double
             \\  %fb = bitcast float %f to i32
             \\  %db = bitcast double %d to i64
             \\  store i32 %fb, ptr %out, align 4
@@ -93,7 +103,7 @@ fn expectConversion(case: ConversionCase) !void {
             \\  ret void
             \\}}
             \\
-        , .{ @tagName(case.op), @tagName(case.op) })
+        , .{ @tagName(case.op), operand })
     else
         try std.fmt.allocPrint(std.testing.allocator,
             \\define void @convert(ptr %out, i64 %raw) {{
