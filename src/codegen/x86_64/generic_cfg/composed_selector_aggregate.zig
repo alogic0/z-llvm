@@ -88,18 +88,18 @@ pub fn emitReturn(selector: *ComposedBlockSelector, value: ir.Value, kind: sysv_
             };
             const first = leaves[0] orelse return error.UnsupportedCodegenValue;
             const second = leaves[1] orelse return error.UnsupportedCodegenValue;
+            const first_loc = selector_state.valueLoc(selector, first.name) orelse return error.UnsupportedCodegenValue;
+            const second_loc = selector_state.valueLoc(selector, second.name) orelse return error.UnsupportedCodegenValue;
             if (kind != .split_f64x2) {
                 const gp = if (kind == .gp_f64) first else second;
                 const fp = if (kind == .gp_f64) second else first;
                 if (gp.kind != .word or fp.kind != .f64) return error.UnsupportedCodegenValue;
-                const fp_loc = selector_state.valueLoc(selector, fp.name) orelse return error.UnsupportedCodegenValue;
+                const fp_loc = if (kind == .gp_f64) second_loc else first_loc;
                 try materializeF64Loc(selector, fp_loc, .xmm0);
                 try selector_state.emitValueIntoRax(selector, .{ .named = gp.name });
                 return;
             }
             if (first.kind != .f64 or second.kind != .f64) return error.UnsupportedCodegenValue;
-            const first_loc = selector_state.valueLoc(selector, first.name) orelse return error.UnsupportedCodegenValue;
-            const second_loc = selector_state.valueLoc(selector, second.name) orelse return error.UnsupportedCodegenValue;
             const scratch = splitReturnScratch(first_loc, second_loc);
             try materializeF64Loc(selector, first_loc, scratch);
             try materializeF64Loc(selector, second_loc, .xmm1);
