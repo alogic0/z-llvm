@@ -456,7 +456,10 @@ test "aggregate storage rejects unsafe allocation and copy forms without mutatin
             2 => insts[0].kind.alloca.attrs = "align 32",
             3 => insts[0].kind.alloca.attrs = "align 8, inalloca",
             4 => insts[0].kind.alloca.allocated_ty_addrspace = "1",
-            5 => insts[1].kind.store.attrs.is_volatile = true,
+            5 => {
+                insts[1].kind.store.attrs.is_volatile = true;
+                insts[1].kind.store.ty = .{ .int = 24 };
+            },
             6 => insts[1].kind.store.ptr_addrspace = "1",
             7 => insts[2].kind.call.args.items[2].value = .{ .int = 49 },
             8 => insts[2].kind.call.args.items[2].value = .{ .int = -1 },
@@ -675,4 +678,36 @@ test "large frame views keep aggregate object limits and non-native layouts clos
         try std.testing.expect(try addresses.legalize(arena.allocator(), module.functions.items[0], &context) == null);
         try module.verify();
     }
+}
+
+test "aggregate storage retains volatile first-field load and store" {
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\define i32 @storage() {
+        \\entry:
+        \\  %slot = alloca { i32, i32, i32, i32 }, align 4
+        \\  store volatile i32 0, ptr %slot, align 4
+        \\  %value = load volatile i32, ptr %slot, align 4
+        \\  ret i32 %value
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const view = (try frame.legalizeStorage(arena.allocator(), module.functions.items[0], null)).?;
+    var stores: usize = 0;
+    var loads: usize = 0;
+    for (view.blocks.items[0].instructions.items) |inst| switch (inst.kind) {
+        .store => |store| {
+            try std.testing.expect(store.attrs.is_volatile and store.ty.eql(.{ .int = 32 }));
+            stores += 1;
+        },
+        .load => |load| {
+            try std.testing.expect(load.attrs.is_volatile and load.ty.eql(.{ .int = 32 }));
+            loads += 1;
+        },
+        else => {},
+    };
+    try std.testing.expectEqual(@as(usize, 1), stores);
+    try std.testing.expectEqual(@as(usize, 1), loads);
 }
