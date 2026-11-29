@@ -16,6 +16,7 @@ pub const pass: pass_manager.ModulePass = .{
 fn run(module: *ir.Module, context: *pass_manager.Context) !pass_manager.PassResult {
     var changed = false;
     for (module.functions.items) |*function| {
+        if (ir.operands.hasOpaqueCallOperands(function.*)) continue;
         changed = try forwardZeroOffsetGeps(module.allocator, function) or changed;
         changed = try scalarizeSimpleAggregateAllocas(module, function) or changed;
     }
@@ -115,7 +116,7 @@ fn tryScalarizeAggregateAlloca(
                     if (old_result) |result| {
                         const new_result = try sroaLoadName(module, replacement.alloca_name, result);
                         inst.result = new_result;
-                        replaceValue(function, result, .{ .named = new_result });
+                        _ = ir.operands.replaceAllUses(function, result, .{ .named = new_result });
                     }
                 },
                 .store => |*store| {
@@ -459,7 +460,7 @@ fn rewriteWholeAggregateMemoryUses(
                     if (!isNamed(load.ptr, slot) or !load.ty.eql(aggregate_ty)) continue;
                     const result = instruction.result orelse continue;
                     const rewrite = try rewriteWholeAggregateLoad(module, block, instruction_index, result, aggregate_ty, replacements);
-                    replaceValue(function, result, .{ .named = rewrite.value });
+                    _ = ir.operands.replaceAllUses(function, result, .{ .named = rewrite.value });
                     block.instructions.items[instruction_index + rewrite.inserted].removed = true;
                     block.instructions.items[instruction_index + rewrite.inserted].replacement = .{ .named = rewrite.value };
                     instruction_index += rewrite.inserted;
@@ -680,7 +681,7 @@ fn rewriteAggregateSubobjectLoads(
             if (fields.items.len == 0) continue;
 
             const rewrite = try rewriteAggregateSubobjectLoad(module, block, instruction_index, result, load.ty, fields.items);
-            replaceValue(function, result, .{ .named = rewrite.value });
+            _ = ir.operands.replaceAllUses(function, result, .{ .named = rewrite.value });
             block.instructions.items[instruction_index + rewrite.inserted].removed = true;
             block.instructions.items[instruction_index + rewrite.inserted].replacement = .{ .named = rewrite.value };
             instruction_index += rewrite.inserted;
@@ -821,7 +822,7 @@ fn forwardZeroOffsetGeps(allocator: std.mem.Allocator, function: *ir.Function) !
             if (instruction.kind.gep.source_ty == .aggregate) continue;
             const base = partition.alloca_root;
 
-            replaceValue(function, result, .{ .named = base });
+            _ = ir.operands.replaceAllUses(function, result, .{ .named = base });
             instruction.removed = true;
             instruction.replacement = .{ .named = base };
             changed = true;
@@ -1093,144 +1094,12 @@ fn allIndicesAreZero(gep: ir.GepInst) bool {
     return true;
 }
 
-fn replaceValue(function: *ir.Function, name: []const u8, replacement: ir.Value) void {
-    for (function.blocks.items) |*block| {
-        for (block.instructions.items) |*instruction| {
-            if (instruction.removed) continue;
-            switch (instruction.kind) {
-                .binary => |*binary| {
-                    binary.lhs = replaceOperand(binary.lhs, name, replacement);
-                    binary.rhs = replaceOperand(binary.rhs, name, replacement);
-                },
-                .cast => |*cast| cast.value = replaceOperand(cast.value, name, replacement),
-                .freeze => |*freeze| freeze.value = replaceOperand(freeze.value, name, replacement),
-                .icmp => |*icmp| {
-                    icmp.lhs = replaceOperand(icmp.lhs, name, replacement);
-                    icmp.rhs = replaceOperand(icmp.rhs, name, replacement);
-                },
-                .fcmp => |*fcmp| {
-                    fcmp.lhs = replaceOperand(fcmp.lhs, name, replacement);
-                    fcmp.rhs = replaceOperand(fcmp.rhs, name, replacement);
-                },
-                .select => |*select| {
-                    select.cond = replaceOperand(select.cond, name, replacement);
-                    select.true_value = replaceOperand(select.true_value, name, replacement);
-                    select.false_value = replaceOperand(select.false_value, name, replacement);
-                },
-                .phi => |*phi| for (phi.incoming.items) |*incoming| {
-                    incoming.value = replaceOperand(incoming.value, name, replacement);
-                },
-                .alloca => |*alloca| if (alloca.count) |*count| {
-                    count.value = replaceOperand(count.value, name, replacement);
-                },
-                .load => |*load| load.ptr = replaceOperand(load.ptr, name, replacement),
-                .store => |*store| {
-                    store.value = replaceOperand(store.value, name, replacement);
-                    store.ptr = replaceOperand(store.ptr, name, replacement);
-                },
-                .atomicrmw => |*atomicrmw| {
-                    atomicrmw.ptr = replaceOperand(atomicrmw.ptr, name, replacement);
-                    atomicrmw.value = replaceOperand(atomicrmw.value, name, replacement);
-                },
-                .cmpxchg => |*cmpxchg| {
-                    cmpxchg.ptr = replaceOperand(cmpxchg.ptr, name, replacement);
-                    cmpxchg.expected = replaceOperand(cmpxchg.expected, name, replacement);
-                    cmpxchg.replacement = replaceOperand(cmpxchg.replacement, name, replacement);
-                },
-                .fence, .extractelement, .insertelement, .shufflevector => {},
-                .extractvalue => |*extract| extract.aggregate = replaceOperand(extract.aggregate, name, replacement),
-                .insertvalue => |*insert| {
-                    insert.aggregate = replaceOperand(insert.aggregate, name, replacement);
-                    insert.value = replaceOperand(insert.value, name, replacement);
-                },
-                .gep => |*gep| {
-                    gep.ptr = replaceOperand(gep.ptr, name, replacement);
-                    for (gep.indices.items) |*index| {
-                        index.value = replaceOperand(index.value, name, replacement);
-                    }
-                },
-                .call => |*call| for (call.args.items) |*arg| {
-                    arg.value = replaceOperand(arg.value, name, replacement);
-                },
-            }
-        }
-        if (block.terminator) |*terminator| switch (terminator.*) {
-            .ret => |*ret| {
-                if (ret.value) |value| ret.value = replaceOperand(value, name, replacement);
-            },
-            .br => {},
-            .@"unreachable" => {},
-            .condbr => |*condbr| condbr.cond = replaceOperand(condbr.cond, name, replacement),
-            .indirectbr => |*indirectbr| indirectbr.addr = replaceOperand(indirectbr.addr, name, replacement),
-            .@"switch" => |*switch_term| {
-                switch_term.cond = replaceOperand(switch_term.cond, name, replacement);
-                for (switch_term.cases.items) |*case| {
-                    case.value = replaceOperand(case.value, name, replacement);
-                }
-            },
-        };
-    }
-}
-
-fn replaceOperand(value: ir.Value, name: []const u8, replacement: ir.Value) ir.Value {
-    return switch (value) {
-        .int, .fp, .undef, .poison, .null_value, .zero_initializer, .vector, .constant_expr => value,
-        .named => |value_name| if (std.mem.eql(u8, value_name, name)) replacement else value,
-    };
-}
-
 fn instructionUsesName(instruction: ir.Instruction, name: []const u8) bool {
-    switch (instruction.kind) {
-        .binary => |binary| return isNamed(binary.lhs, name) or isNamed(binary.rhs, name),
-        .cast => |cast| return isNamed(cast.value, name),
-        .freeze => |freeze| return isNamed(freeze.value, name),
-        .icmp => |icmp| return isNamed(icmp.lhs, name) or isNamed(icmp.rhs, name),
-        .fcmp => |fcmp| return isNamed(fcmp.lhs, name) or isNamed(fcmp.rhs, name),
-        .select => |select| return isNamed(select.cond, name) or isNamed(select.true_value, name) or isNamed(select.false_value, name),
-        .phi => |phi| {
-            for (phi.incoming.items) |incoming| {
-                if (isNamed(incoming.value, name)) return true;
-            }
-            return false;
-        },
-        .alloca => return false,
-        .load => |load| return isNamed(load.ptr, name),
-        .store => |store| return isNamed(store.value, name) or isNamed(store.ptr, name),
-        .atomicrmw => |atomicrmw| return isNamed(atomicrmw.ptr, name) or isNamed(atomicrmw.value, name),
-        .cmpxchg => |cmpxchg| return isNamed(cmpxchg.ptr, name) or isNamed(cmpxchg.expected, name) or isNamed(cmpxchg.replacement, name),
-        .fence, .extractelement, .insertelement, .shufflevector => return false,
-        .extractvalue => |extract| return isNamed(extract.aggregate, name),
-        .insertvalue => |insert| return isNamed(insert.aggregate, name) or isNamed(insert.value, name),
-        .gep => |gep| {
-            if (isNamed(gep.ptr, name)) return true;
-            for (gep.indices.items) |index| {
-                if (isNamed(index.value, name)) return true;
-            }
-            return false;
-        },
-        .call => |call| {
-            for (call.args.items) |arg| {
-                if (isNamed(arg.value, name)) return true;
-            }
-            return false;
-        },
-    }
+    return ir.operands.instructionUses(&instruction, name, null).occurrences != 0;
 }
 
 fn terminatorUsesName(terminator: ir.Terminator, name: []const u8) bool {
-    return switch (terminator) {
-        .ret => |ret| if (ret.value) |value| isNamed(value, name) else false,
-        .br, .@"unreachable" => false,
-        .condbr => |condbr| isNamed(condbr.cond, name),
-        .indirectbr => |indirectbr| isNamed(indirectbr.addr, name),
-        .@"switch" => |switch_term| {
-            if (isNamed(switch_term.cond, name)) return true;
-            for (switch_term.cases.items) |case| {
-                if (isNamed(case.value, name)) return true;
-            }
-            return false;
-        },
-    };
+    return ir.operands.terminatorUses(&terminator, name, null).occurrences != 0;
 }
 
 fn isNamed(value: ir.Value, name: []const u8) bool {
