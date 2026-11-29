@@ -162,7 +162,7 @@ test "call contracts retain a non-prototype indirect target while setting AL" {
 test "call contracts use the outgoing stack limits for scalar variadic calls" {
     const stack = @import("stack_arguments.zig");
     var args: [stack.max_arguments + 1]ir.CallArg = @splat(.{ .ty = .{ .int = 64 }, .value = .{ .int = 17 } });
-    var call = ir.CallInst{ .callee = "sink", .ret_ty = .void, .callee_function_ty = "(...)", .args = .{ .items = args[0..stack.max_arguments], .capacity = args.len } };
+    var call = ir.CallInst{ .callee = "sink", .ret_ty = .void, .callee_function_ty = "(...)", .args = .fromOwnedSlice(args[0..stack.max_arguments]) };
     try std.testing.expect(abi.isSupportedScalarVariadicCall(call));
     try std.testing.expectEqual(stack.max_arguments - 6, stack.callLayout(call).?.stack_words);
     call.args.items = &args;
