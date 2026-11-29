@@ -85,6 +85,7 @@ fn isColdAssumeBundle(bundle: []const u8) bool {
 }
 
 pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir.CallInst) !?Diagnostic {
+    if (call.complex_x87_action == .pop or call.complex_x87_action == .push) return @import("complex_x87.zig").transfer(selector, result, call);
     if (@import("constrained_fp.zig").isIntrinsic(call.callee)) return @import("constrained_fp.zig").lower(selector, result, call);
     if (!selector.terminal_tail_call) {
         if (call.va_arg) return .{ .no_emitter = "va-arg-requires-lowering" };
@@ -255,7 +256,7 @@ pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
         // MOV leaves condition flags unchanged and supplies the SysV AL count.
         try selector.machine.instructions.append(selector.allocator, .{ .mov_imm_eax = 0 });
     }
-    const physical_return = if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
+    const physical_return = if (call.complex_x87_action == .call_pair) @import("complex_x87.zig").pair_type else if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
     if (indirect_target) |frame| {
         if (needs_alignment) return .{ .no_spill_envelope = "composed-block-indirect-frame" };
         const displacement = std.math.add(u32, try frame.byteOffset(), pushed_bytes) catch return .{ .no_spill_envelope = "composed-block-indirect-offset" };
@@ -571,7 +572,7 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
     const pushed_bytes = try pushStackArguments(selector, stack_sources[0..stack_count]);
     if (sysv_abi.isVariadicCall(call))
         try selector.machine.instructions.append(selector.allocator, .{ .mov_imm_eax = @intCast(plan.counts.sse_args) });
-    const physical_return = if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
+    const physical_return = if (call.complex_x87_action == .call_pair) @import("complex_x87.zig").pair_type else if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
     if (transaction != null)
         try selector_state.emitEflagsInstruction(selector, .{ .direct_call = .{ .symbol = call.callee, .ret_ty = physical_return } }, .clobber)
     else

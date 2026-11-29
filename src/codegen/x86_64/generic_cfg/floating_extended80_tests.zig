@@ -522,3 +522,24 @@ test "extended80 payload views preserve sources and reject unsupported effects a
         try std.testing.expect((try payloads.legalize(arena.allocator(), source, &incompatible)) == null);
     }
 }
+
+test "COMPLEX_X87 calls and returns require two architectural stack entries" {
+    const m = @import("../machine.zig");
+    const verifier = @import("../verify_x87.zig");
+    const pair = @import("complex_x87.zig").pair_type;
+    var out = m.MachineFunction.init("pair", pair);
+    defer out.deinit(std.testing.allocator);
+    try out.instructions.appendSlice(std.testing.allocator, &.{ .i80_rax_rdx_st0, .i80_rax_rdx_st0, .ret });
+    try verifier.verify(out);
+    out.instructions.items[0] = .x87_sqrt_st0;
+    try std.testing.expectError(error.X87StackUnderflow, verifier.verify(out));
+    out.instructions.clearRetainingCapacity();
+    try out.instructions.appendSlice(std.testing.allocator, &.{ .i80_rax_rdx_st0, .ret });
+    try std.testing.expectError(error.ReturnRegisterUndefined, verifier.verify(out));
+    out.ret_ty = .void;
+    out.instructions.clearRetainingCapacity();
+    try out.instructions.appendSlice(std.testing.allocator, &.{ .{ .direct_call = .{ .symbol = "source", .ret_ty = pair } }, .x87_st0_i80_rax_rdx, .x87_st0_i80_rax_rdx, .ret });
+    try verifier.verify(out);
+    out.instructions.items[2] = .ret;
+    try std.testing.expectError(error.ReturnRegisterUndefined, verifier.verify(out));
+}

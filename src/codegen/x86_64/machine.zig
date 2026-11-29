@@ -522,6 +522,8 @@ pub const Instruction = union(enum) {
     x87_compare_pop2: enum { quiet, signaling },
     x87_store_tbyte_rcx,
     x87_load_eax_i32,
+    x87_load_rax_i64,
+    x87_truncate_integer: enum { dword, qword },
     x87_load_xmm0: enum { single, double },
     x87_store_xmm0: enum { single, double },
     x87_binary_pop: enum { add, sub, mul, div },

@@ -122,6 +122,7 @@ const Builder = struct {
 };
 
 pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*const machine.ReadOnlyModuleContext) !?ir.Function {
+    if (try @import("complex_x87.zig").legalize(allocator, function, context)) |candidate| return candidate;
     if (try nativeConstantReturns(allocator, function, context)) |candidate| return candidate;
     const quad = expand(allocator, function, context) catch |err| switch (err) {
         error.UnsupportedFloatingPayload => null,
