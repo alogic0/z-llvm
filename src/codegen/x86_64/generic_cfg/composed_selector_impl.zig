@@ -369,6 +369,11 @@ fn bindParams(selector: *ComposedBlockSelector, function: ir.Function) !?Diagnos
 fn bindStackParams(selector: *ComposedBlockSelector, function: ir.Function) !?Diagnostic {
     const layout = stack_arguments.parameters(function) orelse return null;
     if (layout.stack_words == 0) return null;
+    // Loading incoming stack addresses borrows a register before the first IR
+    // instruction. Its operands still need their entry values at this point.
+    const preserve = selector.preserve_current_position_values;
+    selector.preserve_current_position_values = true;
+    defer selector.preserve_current_position_values = preserve;
     for (function.params.items, 0..) |param, index| {
         const word_offset = switch (layout.locations[index]) {
             .stack => |word| word,

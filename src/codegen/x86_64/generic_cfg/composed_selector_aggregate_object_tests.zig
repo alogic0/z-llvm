@@ -189,3 +189,27 @@ fn executableMapping(bytes: []const u8) ![]align(std.heap.page_size_min) u8 {
     @memcpy(mapping, bytes);
     return mapping;
 }
+test "binding a byval stack argument preserves a register consumed by the first instruction" {
+    const source =
+        \\define i64 @add(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, ptr byval({ i64, double }) %p) {
+        \\entry:
+        \\ %sum = add i64 %a, %b
+        \\ %field = load i64, ptr %p, align 8
+        \\ %result = add i64 %sum, %field
+        \\ ret i64 %result
+        \\}
+    ;
+    const a = std.testing.allocator;
+    var module = try ir.Module.parse(a, source);
+    defer module.deinit();
+    try module.verify();
+    var lowered = try @import("../../../compilation.zig").select(a, "x86_64-unknown-linux-gnu", module.functions.items[0], .{ .generic_cfg_selector = true });
+    defer lowered.deinit(a);
+    const code = try encoding.encodeFunction(a, lowered);
+    defer a.free(code);
+    const memory = try executableMapping(code);
+    defer std.posix.munmap(memory);
+    const Mixed = extern struct { integer: i64, floating: f64 };
+    const run: *const fn (i64, i64, i64, i64, i64, i64, Mixed) callconv(.c) i64 = @ptrCast(memory.ptr);
+    try std.testing.expectEqual(@as(i64, 80), run(31, 42, 0, 0, 0, 0, .{ .integer = 7, .floating = 2.5 }));
+}

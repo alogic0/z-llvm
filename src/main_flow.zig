@@ -22,7 +22,7 @@ const fatal = main_flow_writer.fatal;
 const Emit = main_flow_writer.Emit;
 
 const usage =
-    \\usage: z_llvm [--emit=ir|asm|obj|ir-writer|semantic-descriptor|selection-owner-manifest] [--target=triple] [--datalayout=layout] [--passes=list|pipeline] [--pipeline=name] [--trace] [--time] [--quiet] [--report-all-codegen-failures] [--generic-cfg-selector] [--codegen-reachable] [--dwarf-lines] [--noexecstack] [--gnu-assembly] [--pass-limit=N] [--input-limit=N] <input.ll>
+    \\usage: z_llvm [--emit=ir|asm|obj|ir-writer|semantic-descriptor|selection-owner-manifest] [--target=triple] [--datalayout=layout] [--passes=list|pipeline] [--pipeline=name] [--trace] [--time] [--quiet] [--report-all-codegen-failures] [--generic-cfg-selector] [--codegen-reachable] [--dwarf-lines] [--noexecstack] [--gnu-assembly] [--function-sections] [--data-sections] [--pass-limit=N] [--input-limit=N] <input.ll>
     \\       z_llvm --emit=ir-writer
     \\       z_llvm --emit=semantic-descriptor
     \\
@@ -61,6 +61,7 @@ pub fn main(init: std.process.Init) !void {
     var dwarf_lines = false;
     var noexecstack = false;
     var gnu_assembly = false;
+    var sections: @import("mc/gnu_assembly.zig").DefinitionSections = .{};
     var stack_guards = false;
     var pass_limit: ?usize = null;
     var input_limit: usize = default_input_limit;
@@ -93,6 +94,10 @@ pub fn main(init: std.process.Init) !void {
             codegen_reachable = true;
         } else if (std.mem.eql(u8, arg, "--gnu-assembly")) {
             gnu_assembly = true;
+        } else if (std.mem.eql(u8, arg, "--function-sections")) {
+            sections.functions = true;
+        } else if (std.mem.eql(u8, arg, "--data-sections")) {
+            sections.data = true;
         } else if (std.mem.eql(u8, arg, "--stack-guards")) {
             stack_guards = true;
         } else if (std.mem.eql(u8, arg, "--noexecstack")) {
@@ -151,6 +156,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (owner_path != null and emit != .obj) return error.OwnerSidecarRequiresObject;
+    if ((sections.functions or sections.data) and !gnu_assembly) return error.DefinitionSectionsRequireGnuAssembly;
     if (gnu_assembly and (emit != .obj or !codegen_reachable)) return error.GnuAssemblyRequiresReachableObject;
     if (stack_guards and (emit != .obj or !generic_cfg_selector)) return error.StackGuardsRequireGenericObjectEmission;
     if (noexecstack and emit != .obj) return error.StackNoteRequiresObjectEmission;
@@ -250,6 +256,7 @@ pub fn main(init: std.process.Init) !void {
                 .dwarf_lines = dwarf_lines,
                 .noexecstack = noexecstack,
                 .gnu_assembly = gnu_assembly,
+                .definition_sections = sections,
                 .stack_guards = stack_guards,
                 .profile = profile,
                 .owner_output = owner_path,
@@ -295,6 +302,7 @@ pub fn main(init: std.process.Init) !void {
                 .dwarf_lines = dwarf_lines,
                 .noexecstack = noexecstack,
                 .gnu_assembly = gnu_assembly,
+                .definition_sections = sections,
                 .stack_guards = stack_guards,
                 .profile = profile,
                 .owner_output = owner_path,
@@ -335,6 +343,7 @@ pub fn main(init: std.process.Init) !void {
                 .dwarf_lines = dwarf_lines,
                 .noexecstack = noexecstack,
                 .gnu_assembly = gnu_assembly,
+                .definition_sections = sections,
                 .stack_guards = stack_guards,
                 .profile = profile,
                 .owner_output = owner_path,
@@ -378,6 +387,7 @@ pub fn main(init: std.process.Init) !void {
             .dwarf_lines = dwarf_lines,
             .noexecstack = noexecstack,
             .gnu_assembly = gnu_assembly,
+            .definition_sections = sections,
             .stack_guards = stack_guards,
             .profile = profile,
             .owner_output = owner_path,

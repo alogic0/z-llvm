@@ -96,6 +96,7 @@ pub const CodegenEmitOptions = struct {
     dwarf_lines: bool = false,
     noexecstack: bool = false,
     gnu_assembly: bool = false,
+    definition_sections: @import("mc/gnu_assembly.zig").DefinitionSections = .{},
     stack_guards: bool = false,
     // Structured modules provide their own direct helper definitions. Imported
     // Zig IR retains the existing external runtime/linker boundary policy.
@@ -648,9 +649,15 @@ pub fn emitCodegenModule(
         defer scope.end();
         const aliases = if (reachable != null) selected_aliases.items else all_aliases;
         if (options.gnu_assembly) {
-            const object = try mc.elf.buildObjectWithModuleContext(allocator, machines.items, aliases, module_context);
+            const gas = @import("mc/gnu_assembly.zig");
+            var context = module_context;
+            if (options.definition_sections.functions) context.debug_metadata = null;
+            const object = try mc.elf.buildObjectWithModuleContext(allocator, machines.items, aliases, context);
             defer allocator.free(object);
-            try @import("mc/gnu_assembly.zig").write(allocator, object, module.module_asm.items, stdout, &stderr_writer.interface);
+            try gas.write(allocator, object, module.module_asm.items, options.definition_sections, aliases, module.globals.items, stdout, &stderr_writer.interface);
+            if (options.definition_sections.functions) {
+                if (module_context.debug_metadata) |metadata| try gas.writeSplitDebug(allocator, metadata, machines.items, stdout);
+            }
         } else try mc.elf.writeObjectWithModuleContext(allocator, machines.items, aliases, module_context, stdout);
         try stdout.flush();
     }
