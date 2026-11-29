@@ -9,6 +9,58 @@ const sysv = @import("../sysv_abi.zig");
 const Selector = state.ComposedBlockSelector;
 const Diagnostic = state.Diagnostic;
 
+/// Fixed-object legalizers accept an explicit count of one. In a repeated
+/// block that instruction must reserve a fresh object on every execution.
+/// Use the equivalent runtime byte extent, rounded to the ABI's minimum
+/// stack alignment. The entry block executes once and may use a fixed slot.
+pub fn normalizeSingleCounts(
+    arena: std.mem.Allocator,
+    source: ir.Function,
+    context: ?*const @import("../machine.zig").ReadOnlyModuleContext,
+) !ir.Function {
+    var result = source;
+    var copied_blocks = false;
+    for (source.blocks.items, 0..) |original, bi| {
+        var copied_instructions = false;
+        for (original.instructions.items, 0..) |inst, ii| {
+            if (inst.removed or inst.kind != .alloca) continue;
+            var allocation = inst.kind.alloca;
+            const count = allocation.count orelse continue;
+            if (!allocation.isSingleObject() or count.ty != .int or (count.ty.int != 32 and count.ty.int != 64)) continue;
+            if (bi == 0) {
+                allocation.count = null;
+            } else {
+                if (allocation.allocated_ty_addrspace != null) return error.UnsupportedDynamicFrameElement;
+                const layout = storage.query(context, allocation.allocated_ty) orelse return error.UnsupportedDynamicFrameElement;
+                if (layout.bytes == 0) return error.UnsupportedDynamicFrameElement;
+                const alignment = try objectAlignment(allocation, layout.alignment);
+                allocation.allocated_ty = .{ .int = 8 };
+                allocation.count = .{ .ty = .{ .int = 64 }, .value = .{ .int = @max(16, layout.bytes) } };
+                allocation.attrs = try std.fmt.allocPrint(arena, "align {d}", .{alignment});
+            }
+            if (!copied_blocks) {
+                result.blocks = try source.blocks.clone(arena);
+                copied_blocks = true;
+            }
+            if (!copied_instructions) {
+                result.blocks.items[bi].instructions = try original.instructions.clone(arena);
+                copied_instructions = true;
+            }
+            result.blocks.items[bi].instructions.items[ii].kind.alloca = allocation;
+        }
+    }
+    return result;
+}
+
+fn objectAlignment(allocation: ir.AllocaInst, natural: u32) !u32 {
+    const attrs = allocation.attrs orelse return @max(16, natural);
+    const text = std.mem.trim(u8, attrs, " \t");
+    if (!std.mem.startsWith(u8, text, "align ")) return error.UnsupportedDynamicFrameAttributes;
+    const parsed = std.fmt.parseUnsigned(u32, text[6..], 10) catch return error.UnsupportedDynamicFrameAlignment;
+    if (!std.math.isPowerOfTwo(parsed) or parsed > 1 << 30) return error.UnsupportedDynamicFrameAlignment;
+    return @max(16, natural, parsed);
+}
+
 pub fn required(f: ir.Function, comptime explicit_counts: bool) bool {
     for (f.blocks.items, 0..) |b, i| for (b.instructions.items) |inst| {
         if (inst.removed) continue;
@@ -133,14 +185,9 @@ pub fn allocate(s: *Selector, result: ?[]const u8, a: ir.AllocaInst) !?Diagnosti
         return .{ .unsupported_type = "dynamic-alloca-address-space-or-count" };
     const layout = storage.query(s.module_context, a.allocated_ty) orelse return .{ .unsupported_type = "dynamic-alloca-element" };
     if (layout.bytes == 0) return .{ .unsupported_type = "dynamic-alloca-zero-element" };
-    var alignment = @max(@as(u32, 16), layout.alignment);
-    if (a.attrs) |attrs| {
-        const text = std.mem.trim(u8, attrs, " \t");
-        if (!std.mem.startsWith(u8, text, "align ")) return .{ .unsupported_instruction = "dynamic-alloca-attributes" };
-        const parsed = std.fmt.parseUnsigned(u32, text[6..], 10) catch return .{ .unsupported_instruction = "dynamic-alloca-alignment" };
-        if (!std.math.isPowerOfTwo(parsed) or parsed > (1 << 30)) return .{ .unsupported_instruction = "dynamic-alloca-alignment" };
-        alignment = @max(alignment, parsed);
-    }
+    const alignment = objectAlignment(a, layout.alignment) catch |err| return .{
+        .unsupported_instruction = if (err == error.UnsupportedDynamicFrameAttributes) "dynamic-alloca-attributes" else "dynamic-alloca-alignment",
+    };
     // Materialize before clobbering: an existing sole use may already be in
     // RAX and its last live position is this very instruction.
     if (count.value == .int) {
@@ -158,4 +205,30 @@ pub fn allocate(s: *Selector, result: ?[]const u8, a: ir.AllocaInst) !?Diagnosti
         try s.abi_pointer_params.put(name, {});
     }
     return null;
+}
+
+test "dynamic frame single-element count in a loop retains independent aligned storage" {
+    var mod = try ir.Module.parse(std.testing.allocator,
+        \\define void @repeat(i1 %again) {
+        \\entry:
+        \\  %entry_slot = alloca i32, i64 1, align 4
+        \\  br label %loop
+        \\loop:
+        \\  %new_slot = alloca i8, i64 1, align 64
+        \\  br i1 %again, label %loop, label %exit
+        \\exit:
+        \\  ret void
+        \\}
+    );
+    defer mod.deinit();
+    const original = mod.functions.items[0];
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const view = try normalizeSingleCounts(arena.allocator(), original, null);
+    const entry = view.blocks.items[0].instructions.items[0].kind.alloca;
+    const repeated = view.blocks.items[1].instructions.items[0].kind.alloca;
+    try std.testing.expect(entry.count == null);
+    try std.testing.expectEqual(@as(i128, 16), repeated.count.?.value.int);
+    try std.testing.expectEqualStrings("align 64", repeated.attrs.?);
+    try std.testing.expectEqual(@as(i128, 1), original.blocks.items[1].instructions.items[0].kind.alloca.count.?.value.int);
 }

@@ -99,6 +99,10 @@ fn tryLowerObservedInner(
         (try @import("generic_cfg/narrow_abi.zig").resolveTailSymbols(arena.allocator(), source, ctx)) orelse source
     else
         source;
+    const stack = @import("generic_cfg/dynamic_stack.zig");
+    const explicit_stack = stack.required(function, true);
+    if (explicit_stack) function = try stack.normalizeSingleCounts(arena.allocator(), function, module_context);
+    const needs_composed_frame = machine.requires_stack_guard or (explicit_stack and stack.required(function, true));
     var budget: optional.Budget = .{};
     var iterations: u64 = 0;
     while (true) {
@@ -112,7 +116,7 @@ fn tryLowerObservedInner(
         };
         function = normalized.ir_function;
         const result: SelectionResult = blk: {
-            if (if (machine.requires_stack_guard or @import("generic_cfg/dynamic_stack.zig").required(function, true)) null else normalized.whole_function) |form| {
+            if (if (needs_composed_frame) null else normalized.whole_function) |form| {
                 try legacy_lowering.lower(allocator, machine, form);
                 if (machine.selection_owner != .unassigned) return error.SelectionOwnerAlreadyAssigned;
                 machine.selection_owner = .legacy_envelope;
