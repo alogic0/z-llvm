@@ -390,3 +390,31 @@ test "early-cse remaps a PHI incoming edge from a later dominator subtree" {
     try std.testing.expect(f.blocks.items[2].instructions.items[0].removed);
     try std.testing.expect(f.blocks.items[1].instructions.items[0].kind.phi.incoming.items[1].value.eql(.{ .named = "base" }));
 }
+
+test "sccp joins executable values outside its folding repertoire" {
+    const a = std.testing.allocator;
+    for ([_]struct { ty: []const u8, operation: []const u8, other: []const u8 }{
+        .{ .ty = "double", .operation = "fsub double -0.0, 1.0", .other = "1.0" },
+        .{ .ty = "i64", .operation = "ptrtoint ptr @global to i64", .other = "7" },
+    }) |case| {
+        const text = try std.fmt.allocPrint(a,
+            \\@global = global i32 3
+            \\define {0s} @choose(i1 %c) {{
+            \\entry:
+            \\  br i1 %c, label %alt, label %join
+            \\alt:
+            \\  %v = {1s}
+            \\  br label %join
+            \\join:
+            \\  %r = phi {0s} [ %v, %alt ], [ {2s}, %entry ]
+            \\  ret {0s} %r
+            \\}}
+        , .{ case.ty, case.operation, case.other });
+        defer a.free(text);
+        var module = try optimize(text, "sccp");
+        defer module.deinit();
+        const joined = module.functions.items[0].blocks.items[2];
+        try std.testing.expect(!joined.instructions.items[0].removed);
+        try std.testing.expect(joined.terminator.?.ret.value.? == .named);
+    }
+}
