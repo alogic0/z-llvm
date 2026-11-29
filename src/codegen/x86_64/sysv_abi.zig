@@ -724,9 +724,11 @@ pub fn functionHasVariadicCall(function: ir.Function) bool {
 // The fixed parameter types must match the prototype. An unnamed float must
 // already have been promoted to double by the C frontend.
 pub fn isSupportedScalarVariadicCall(call: ir.CallInst) bool {
+    const stack_arguments = @import("generic_cfg/stack_arguments.zig");
+    const limit = if (call.callee_value != null) stack_arguments.max_indirect_arguments else stack_arguments.max_arguments;
     if (!isVariadicCall(call) or (call.callee_value != null and !isUnprototypedIndirectCall(call)) or call.inline_asm != null or
         call.raw_args != null or call.operand_bundle != null or call.ret_attrs != null or
-        call.args.items.len > 16 or
+        call.args.items.len > limit or
         !(call.ret_ty == .void or call.ret_ty == .ptr or call.ret_ty == .float or call.ret_ty == .double or call.ret_ty.eql(.{ .int = 32 }) or call.ret_ty.eql(.{ .int = 64 }))) return false;
     if (call.calling_conv) |cc| if (!std.mem.eql(u8, cc, "ccc")) return false;
     var ty = std.mem.trim(u8, call.callee_function_ty.?, " \t");
