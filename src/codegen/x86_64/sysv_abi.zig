@@ -702,8 +702,8 @@ pub fn isVariadicCall(call: ir.CallInst) bool {
 /// Pre-C23 calls through a function pointer with unspecified parameters
 /// carry only promoted arguments and the SysV vector-register count.
 pub fn isUnprototypedIndirectCall(call: ir.CallInst) bool {
-    const target = call.callee_value orelse return false;
-    if (target != .named or target.named.len == 0 or target.named[0] == '@') return false;
+    const callee = call.callee_value orelse return false;
+    if (callee != .named or callee.named.len == 0 or callee.named[0] == '@') return false;
     const ty = std.mem.trim(u8, call.callee_function_ty orelse return false, " \t");
     const params = if (ty.len >= 2 and ty[0] == '(' and ty[ty.len - 1] == ')') ty[1 .. ty.len - 1] else ty;
     return std.mem.eql(u8, std.mem.trim(u8, params, " \t"), "...");
