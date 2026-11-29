@@ -78,7 +78,7 @@ fn callForm(call: ir.CallInst) !bool {
     if (ir.identifiers.eql(call.callee, "llvm.sqrt.f80"))
         return @import("extended_math_intrinsics.zig").ordinaryOperation(call, .x86_fp80, 80, true) != null;
     if (!helpers.isDefaultOrFastcc(call.calling_conv) or call.callee_value != null or
-        call.callee_function_ty != null or call.inline_asm != null or call.raw_args != null or
+        (call.callee_function_ty != null and !sysv.isSupportedScalarVariadicCall(call)) or call.inline_asm != null or call.raw_args != null or
         call.operand_bundle != null or std.mem.startsWith(u8, call.callee, "llvm.")) return false;
     if (call.ret_ty != .x86_fp80 and call.ret_ty != .void and call.ret_ty != .ptr and call.ret_ty != .int and
         !sysv.isScalarSseAbiType(call.ret_ty) and !sysv.isVector128AbiType(call.ret_ty)) return false;

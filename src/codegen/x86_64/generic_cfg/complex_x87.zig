@@ -165,7 +165,7 @@ const Split = struct {
                     },
                     .insertvalue => |v| if (isPair(v.aggregate_ty)) continue,
                     .call => |call| if (isPair(call.ret_ty)) {
-                        if (!cConvention(call.calling_conv) or !ordinaryReturn(call.ret_attrs) or call.operand_bundle != null or call.inline_asm != null or call.callee_function_ty != null) return error.UnsupportedComplexX87;
+                        if (!cConvention(call.calling_conv) or !ordinaryReturn(call.ret_attrs) or call.operand_bundle != null or call.inline_asm != null) return error.UnsupportedComplexX87;
                         if (call.tail_kind) |tail| if (!std.mem.eql(u8, tail, "tail") and !std.mem.eql(u8, tail, "notail")) return error.UnsupportedComplexX87;
                         var copy = inst;
                         copy.result = null;
@@ -173,6 +173,7 @@ const Split = struct {
                         copy.kind.call.ret_attrs = null;
                         copy.kind.call.tail_kind = null;
                         copy.kind.call.complex_x87_action = .call_pair;
+                        if (call.callee_function_ty != null and !@import("../sysv_abi.zig").isSupportedScalarVariadicCall(copy.kind.call)) return error.UnsupportedComplexX87;
                         try b.instructions.append(s.a, copy);
                         const lanes: Lanes = if (inst.result) |name| s.sources.get(name).?.lanes else .{ try s.fresh(), try s.fresh() };
                         // Discarded calls must pop both architectural results too.
