@@ -5,6 +5,29 @@ const abi = @import("../sysv_abi.zig");
 const selector = @import("../generic_cfg_selector.zig");
 const encoding = @import("../../../mc/encoding.zig");
 
+test "call contracts count named and unnamed SSE registers in variadic AL" {
+    var module = try ir.Module.parse(std.testing.allocator,
+        \\declare double @sink(float, ...)
+        \\define double @forward(float %fixed, double %next) {
+        \\entry:
+        \\  %r = call double (float, ...) @sink(float %fixed, i32 7, double %next)
+        \\  ret double %r
+        \\}
+    );
+    defer module.deinit();
+    try module.verify();
+    const function = module.functions.items[0];
+    var m = machine.MachineFunction.init(function.name, function.ret_ty);
+    defer m.deinit(std.testing.allocator);
+    try std.testing.expectEqual(selector.SelectionResult.selected, try selector.tryLower(std.testing.allocator, &m, function));
+    for (m.instructions.items, 0..) |inst, i| if (inst == .direct_call) {
+        try std.testing.expect(i > 0);
+        try std.testing.expectEqual(machine.Instruction{ .mov_imm_eax = 2 }, m.instructions.items[i - 1]);
+        return;
+    };
+    return error.TestExpectedDirectCall;
+}
+
 test "call contracts admit exact direct scalar varargs and reject ABI changing forms" {
     const text =
         \\declare i64 @sink(i32, ptr, ...)
@@ -18,21 +41,21 @@ test "call contracts admit exact direct scalar varargs and reject ABI changing f
     defer module.deinit();
     try module.verify();
     const original = module.functions.items[0].blocks.items[0].instructions.items[0].kind.call;
-    try std.testing.expect(abi.isSupportedPointerVariadicCall(original));
+    try std.testing.expect(abi.isSupportedScalarVariadicCall(original));
     var no_fixed = original;
     no_fixed.callee_function_ty = "(...)";
-    try std.testing.expect(abi.isSupportedPointerVariadicCall(no_fixed));
+    try std.testing.expect(abi.isSupportedScalarVariadicCall(no_fixed));
     for ([_]ir.Type{ .void, .ptr, .{ .int = 32 }, .{ .int = 64 } }) |ty| {
         var call = original;
         call.ret_ty = ty;
-        try std.testing.expect(abi.isSupportedPointerVariadicCall(call));
+        try std.testing.expect(abi.isSupportedScalarVariadicCall(call));
     }
     for (0..10) |boundary| {
         var call = original;
         switch (boundary) {
             0 => call.calling_conv = "fastcc",
             1 => call.callee_value = .{ .named = "p" },
-            2 => call.ret_ty = .double,
+            2 => call.ret_ty = .fp128,
             3 => call.ret_attrs = "signext",
             4 => call.callee_function_ty = "(ptr, i32, ...)",
             5 => call.callee_function_ty = "(i32, ptr, ..., i32)",
@@ -42,7 +65,7 @@ test "call contracts admit exact direct scalar varargs and reject ABI changing f
             9 => call.raw_args = "i32 7",
             else => unreachable,
         }
-        try std.testing.expect(!abi.isSupportedPointerVariadicCall(call));
+        try std.testing.expect(!abi.isSupportedScalarVariadicCall(call));
     }
     var output = machine.MachineFunction.init("f", .{ .int = 64 });
     defer output.deinit(std.testing.allocator);

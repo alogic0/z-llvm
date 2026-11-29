@@ -28,15 +28,17 @@ pub fn lowerInsertValue(selector: *ComposedBlockSelector, result: ?[]const u8, i
                 .packed_f32x2 = .{ .name = leaf_name, .kind = .f32x2 },
             } });
         },
-        .split_f64x2 => {
-            if (insert.value_ty != .double) return error.UnsupportedCodegenValue;
-            try requireLeafShape(selector, leaf_name, .f64);
+        .split_f64x2, .gp_f64, .f64_gp => {
+            const index: usize = if (std.mem.eql(u8, insert.indices, "0")) 0 else if (std.mem.eql(u8, insert.indices, "1")) 1 else return error.UnsupportedCodegenValue;
+            const leaf_kind: SseAggregateLeaf.Kind = if (sysv_abi.mixedReturnGpIndex(insert.aggregate_ty) == index) .word else .f64;
+            if (!insert.value_ty.eql(if (leaf_kind == .word) .{ .int = 64 } else .double)) return error.UnsupportedCodegenValue;
+            try requireLeafShape(selector, leaf_name, leaf_kind);
             if (std.mem.eql(u8, insert.indices, "0")) {
                 if (insert.aggregate != .poison) return error.UnsupportedCodegenValue;
                 try requireOnlyInsertUse(selector, function.*, result_name, insert.aggregate_ty);
                 try selector_state.bindValueLoc(selector, result_name, .{ .aggregate_sse = .{
-                    .split_f64x2 = .{
-                        .{ .name = leaf_name, .kind = .f64 },
+                    .lanes = .{
+                        .{ .name = leaf_name, .kind = leaf_kind },
                         null,
                     },
                 } });
@@ -46,7 +48,7 @@ pub fn lowerInsertValue(selector: *ComposedBlockSelector, result: ?[]const u8, i
             const aggregate = selector_state.resolveValue(selector, insert.aggregate) orelse return error.UnsupportedCodegenValue;
             const leaves = switch (aggregate) {
                 .aggregate_sse => |value| switch (value) {
-                    .split_f64x2 => |leaves| leaves,
+                    .lanes => |leaves| leaves,
                     .packed_f32x2 => return error.UnsupportedCodegenValue,
                 },
                 else => return error.UnsupportedCodegenValue,
@@ -54,9 +56,9 @@ pub fn lowerInsertValue(selector: *ComposedBlockSelector, result: ?[]const u8, i
             if (leaves[0] == null or leaves[1] != null) return error.UnsupportedCodegenValue;
             try requireOnlyReturnUse(selector, function.*, result_name);
             try selector_state.bindValueLoc(selector, result_name, .{ .aggregate_sse = .{
-                .split_f64x2 = .{
+                .lanes = .{
                     leaves[0],
-                    .{ .name = leaf_name, .kind = .f64 },
+                    .{ .name = leaf_name, .kind = leaf_kind },
                 },
             } });
         },
@@ -74,18 +76,27 @@ pub fn emitReturn(selector: *ComposedBlockSelector, value: ir.Value, kind: sysv_
         .packed_f32x2 => {
             const leaf = switch (aggregate) {
                 .packed_f32x2 => |leaf| leaf orelse return error.UnsupportedCodegenValue,
-                .split_f64x2 => return error.UnsupportedCodegenValue,
+                .lanes => return error.UnsupportedCodegenValue,
             };
             if (leaf.kind != .f32x2) return error.UnsupportedCodegenValue;
             try materializePackedLeaf(selector, leaf.name, .xmm0);
         },
-        .split_f64x2 => {
+        .split_f64x2, .gp_f64, .f64_gp => {
             const leaves = switch (aggregate) {
-                .split_f64x2 => |leaves| leaves,
+                .lanes => |leaves| leaves,
                 .packed_f32x2 => return error.UnsupportedCodegenValue,
             };
             const first = leaves[0] orelse return error.UnsupportedCodegenValue;
             const second = leaves[1] orelse return error.UnsupportedCodegenValue;
+            if (kind != .split_f64x2) {
+                const gp = if (kind == .gp_f64) first else second;
+                const fp = if (kind == .gp_f64) second else first;
+                if (gp.kind != .word or fp.kind != .f64) return error.UnsupportedCodegenValue;
+                const fp_loc = selector_state.valueLoc(selector, fp.name) orelse return error.UnsupportedCodegenValue;
+                try materializeF64Loc(selector, fp_loc, .xmm0);
+                try selector_state.emitValueIntoRax(selector, .{ .named = gp.name });
+                return;
+            }
             if (first.kind != .f64 or second.kind != .f64) return error.UnsupportedCodegenValue;
             const first_loc = selector_state.valueLoc(selector, first.name) orelse return error.UnsupportedCodegenValue;
             const second_loc = selector_state.valueLoc(selector, second.name) orelse return error.UnsupportedCodegenValue;
@@ -140,6 +151,10 @@ fn requireOnlyReturnUse(selector: *ComposedBlockSelector, function: ir.Function,
 fn requireLeafShape(selector: *const ComposedBlockSelector, name: []const u8, kind: SseAggregateLeaf.Kind) !void {
     const loc = selector_state.valueLoc(selector, name) orelse return error.UnsupportedCodegenValue;
     switch (kind) {
+        .word => switch (loc) {
+            .arg64, .scratch64, .spill64, .rax => {},
+            else => return error.UnsupportedCodegenValue,
+        },
         .f32x2 => switch (loc) {
             .xmm => |xmm| if (xmm.bits != 128 or xmm.vectorShape() == null or
                 !xmm.vectorShape().?.eql(selector_types.VectorShape.f32x2(0b11))) return error.UnsupportedCodegenValue,

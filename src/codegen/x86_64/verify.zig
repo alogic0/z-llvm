@@ -760,6 +760,7 @@ fn verifyFunctionWithLabelAllocator(function: MachineFunction, allocator: std.me
                     switch (kind) {
                         .packed_f32x2 => if (xmm_defined_bits[0] < 64) return error.ReturnRegisterUndefined,
                         .split_f64x2 => if (xmm_defined_bits[0] < 64 or xmm_defined_bits[1] < 64) return error.ReturnRegisterUndefined,
+                        .gp_f64, .f64_gp => if (!eax_defined or xmm_defined_bits[0] < 64) return error.ReturnRegisterUndefined,
                     }
                 } else if (function.ret_ty != .x86_fp80 and !eax_defined) return error.ReturnRegisterUndefined;
                 if (rsp_mod16 != 8) return error.UnbalancedStackFrame;
@@ -830,6 +831,8 @@ fn recordXmmDefinitions(instruction: machine_ir.Instruction, defined_bits: *[8]u
         .sqrtsd_xmm0 => defined_bits[0] = if (defined_bits[0] >= 64) 64 else 0,
         .direct_call => |call| if (sysv_abi.isVector128AbiType(call.ret_ty)) {
             defined_bits[0] = 128;
+        } else if (sysv_abi.mixedReturnGpIndex(call.ret_ty) != null) {
+            defined_bits[0] = 64;
         },
         .wide_int_to_fp_rdi_rsi_xmm0 => |conversion| defined_bits[0] = conversion.to_bits,
         .mov_imm32_xmm0 => defined_bits[0] = 32,

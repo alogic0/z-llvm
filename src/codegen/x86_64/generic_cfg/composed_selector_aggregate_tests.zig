@@ -75,6 +75,44 @@ test "generic cfg selector returns exact SSE aggregate leaves" {
     try std.testing.expectEqual(@as(u32, 0x80000000), @as(u32, @bitCast(floats[1])));
 }
 
+test "mixed SysV return preserves GP and SSE bits in either field order" {
+    const source =
+        \\define { i64, double } @word_first(i64 %a, double %b) {
+        \\entry:
+        \\  %p = insertvalue { i64, double } poison, i64 %a, 0
+        \\  %q = insertvalue { i64, double } %p, double %b, 1
+        \\  ret { i64, double } %q
+        \\}
+        \\define { double, i64 } @float_first(i64 %a, double %b) {
+        \\entry:
+        \\  %p = insertvalue { double, i64 } poison, double %b, 0
+        \\  %q = insertvalue { double, i64 } %p, i64 %a, 1
+        \\  ret { double, i64 } %q
+        \\}
+    ;
+    const WordFirst = extern struct { value: i64, fp: f64 };
+    const FloatFirst = extern struct { fp: f64, value: i64 };
+    var module = try ir.Module.parse(std.testing.allocator, source);
+    defer module.deinit();
+    try module.verify();
+    inline for (.{ WordFirst, FloatFirst }, 0..) |Pair, i| {
+        const function = module.functions.items[i];
+        var m = machine.MachineFunction.init(function.name, function.ret_ty);
+        defer m.deinit(std.testing.allocator);
+        try std.testing.expectEqual(selector.SelectionResult.selected, try selector.tryLowerComposedCfg(std.testing.allocator, &m, function));
+        try verify.verifyFunction(m);
+        const bytes = try encoding.encodeFunction(std.testing.allocator, m);
+        defer std.testing.allocator.free(bytes);
+        const mapping = try executableMapping(bytes);
+        defer std.posix.munmap(mapping);
+        const invoke: *const fn (i64, f64) callconv(.c) Pair = @ptrCast(mapping.ptr);
+        const payload: u64 = 0x7ff8_4321_1234_5678;
+        const result = invoke(-0x1_1234_5678, @bitCast(payload));
+        try std.testing.expectEqual(@as(i64, -0x1_1234_5678), result.value);
+        try std.testing.expectEqual(payload, @as(u64, @bitCast(result.fp)));
+    }
+}
+
 test "x86_64 verifier rejects incomplete SSE aggregate return registers" {
     var missing_second = machine.MachineFunction.init("missing_second", .{ .aggregate = "{ double, double }" });
     defer missing_second.deinit(std.testing.allocator);
@@ -91,6 +129,11 @@ test "x86_64 verifier rejects incomplete SSE aggregate return registers" {
         .ret,
     });
     try std.testing.expectError(error.ReturnRegisterUndefined, verify.verifyFunction(incomplete_packed));
+
+    var missing_word = machine.MachineFunction.init("missing_word", .{ .aggregate = "{ i64, double }" });
+    defer missing_word.deinit(std.testing.allocator);
+    try missing_word.instructions.appendSlice(std.testing.allocator, &.{ .{ .mov_imm64_xmm0 = 0 }, .ret });
+    try std.testing.expectError(error.ReturnRegisterUndefined, verify.verifyFunction(missing_word));
 }
 
 test "split SSE aggregate return materialization is alias safe" {
@@ -102,7 +145,7 @@ test "split SSE aggregate return materialization is alias safe" {
     try selector_state.bindValueLoc(&block_selector, "first", .{ .xmm = .{ .reg = .xmm1, .bits = 64 } });
     try selector_state.bindValueLoc(&block_selector, "second", .{ .xmm = .{ .reg = .xmm0, .bits = 64 } });
     try selector_state.bindValueLoc(&block_selector, "pair", .{ .aggregate_sse = .{
-        .split_f64x2 = .{
+        .lanes = .{
             .{ .name = "first", .kind = .f64 },
             .{ .name = "second", .kind = .f64 },
         },

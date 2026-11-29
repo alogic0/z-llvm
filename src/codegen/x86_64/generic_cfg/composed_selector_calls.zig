@@ -468,6 +468,9 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
             }
         }
         register_call.args = register_args;
+        // The original fixed/variadic signature was checked before stack
+        // operands were split out of this register-only planner input.
+        if (sysv_abi.isVariadicCall(call)) register_call.callee_function_ty = null;
     }
     // The existing SSE planner retains register ownership; the shared physical
     // layout owns extended80's memory words and their alignment holes.
@@ -552,6 +555,8 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
 
     if (stack_count != 0 and selector.stack_frame_bytes == 0) return .{ .no_spill_envelope = "composed-block-mixed-x87-frame" };
     const pushed_bytes = try pushStackArguments(selector, stack_sources[0..stack_count]);
+    if (sysv_abi.isVariadicCall(call))
+        try selector.machine.instructions.append(selector.allocator, .{ .mov_imm_eax = @intCast(plan.counts.sse_args) });
     const physical_return = if (call.abi_x87_return) ir.Type.x86_fp80 else call.ret_ty;
     if (transaction != null)
         try selector_state.emitEflagsInstruction(selector, .{ .direct_call = .{ .symbol = call.callee, .ret_ty = physical_return } }, .clobber)
@@ -563,6 +568,18 @@ fn lowerScalarSseCall(selector: *ComposedBlockSelector, result: ?[]const u8, cal
         try selector_state.emitEflagsInstruction(selector, .x87_st0_i80_rax_rdx, .preserve);
     }
     if (result) |result_name| {
+        if (sysv_abi.mixedReturnGpIndex(call.ret_ty)) |gp_index| {
+            const gp_name = try ownedInternalValueName(selector, result_name, "gp");
+            const fp_name = try ownedInternalValueName(selector, result_name, "fp");
+            const gp_slot = selector_state.allocateSpillSlot(selector, gp_name) orelse return .{ .no_spill_envelope = "aggregate-call-word" };
+            const fp_slot = selector_state.allocateSpillSlot(selector, fp_name) orelse return .{ .no_spill_envelope = "aggregate-call-double" };
+            try selector.machine.instructions.append(selector.allocator, .{ .spill_rax_rsp = gp_slot });
+            try selector.machine.instructions.append(selector.allocator, .{ .spill_xmm64_rsp = .{ .reg = .xmm0, .frame_index = fp_slot } });
+            const gp_loc: ValueLoc = .{ .spill64 = gp_slot };
+            const fp_loc: ValueLoc = .{ .spill_fp = .{ .frame_index = fp_slot, .bits = 64 } };
+            try selector.overflow_results.put(result_name, .{ .value = if (gp_index == 0) gp_loc else fp_loc, .overflow = if (gp_index == 0) fp_loc else gp_loc, .require_value_first = false });
+            return null;
+        }
         if (selector_vector.abiShape(call.ret_ty)) |shape| {
             try selector_state.bindResultLoc(selector, result_name, .{ .xmm = .{ .reg = .xmm0, .bits = 128, .shape = .{ .vector = shape } } });
             return null;

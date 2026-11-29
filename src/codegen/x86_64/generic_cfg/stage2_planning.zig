@@ -1261,7 +1261,7 @@ fn collectPressureExemptValues(exempt_values: *NameSet, function: ir.Function) !
                             std.mem.eql(u8, call.callee, "llvm.smul.with.overflow.i64") or
                             std.mem.eql(u8, call.callee, "llvm.umul.with.overflow.i64") or
                             std.mem.eql(u8, call.callee, "llvm.smul.with.overflow.i128");
-                        if (is_overflow_tuple and !exempt_values.contains(result)) {
+                        if ((is_overflow_tuple or sysv_abi.mixedReturnGpIndex(call.ret_ty) != null) and !exempt_values.contains(result)) {
                             try exemptValuesPut(exempt_values, result);
                             changed = true;
                         }

@@ -47,6 +47,8 @@ pub const AggregateClassification = struct {
 pub const SseAggregateReturnKind = enum {
     packed_f32x2,
     split_f64x2,
+    gp_f64,
+    f64_gp,
 };
 
 pub fn sseAggregateReturnKind(ty: ir.Type) ?SseAggregateReturnKind {
@@ -61,6 +63,11 @@ pub fn sseAggregateReturnKind(ty: ir.Type) ?SseAggregateReturnKind {
     }
     if (first == .double and second != null and second.? == .double and type_layout.fieldType(ty, 2) == null) {
         return .split_f64x2;
+    }
+    if (second != null and type_layout.fieldType(ty, 2) == null) {
+        const word: ir.Type = .{ .int = 64 };
+        if (first.eql(word) and second.? == .double) return .gp_f64;
+        if (first == .double and second.?.eql(word)) return .f64_gp;
     }
     return null;
 }
@@ -538,10 +545,11 @@ fn planCallWithFunction(allocator: std.mem.Allocator, function: ?ir.Function, ca
 
 pub fn planReturn(ret_ty: ir.Type) !CallPlanCounts {
     if (sseAggregateReturnKind(ret_ty)) |kind| {
-        return .{ .sse_returns = switch (kind) {
-            .packed_f32x2 => 1,
-            .split_f64x2 => 2,
-        } };
+        return switch (kind) {
+            .packed_f32x2 => .{ .sse_returns = 1 },
+            .split_f64x2 => .{ .sse_returns = 2 },
+            .gp_f64, .f64_gp => .{ .gpr_returns = 1, .sse_returns = 1 },
+        };
     }
     try rejectUnsupportedAbiType(ret_ty);
     if (ret_ty == .void) return .{};
@@ -574,11 +582,20 @@ pub fn isVector128AbiType(ty: ir.Type) bool {
 }
 
 pub fn callHasScalarSseType(call: ir.CallInst) bool {
+    if (mixedReturnGpIndex(call.ret_ty) != null) return true;
     if (isScalarSseAbiType(call.ret_ty) or isVector128AbiType(call.ret_ty)) return true;
     for (call.args.items) |arg| {
         if (isScalarSseAbiType(arg.ty) or isVector128AbiType(arg.ty)) return true;
     }
     return false;
+}
+
+pub fn mixedReturnGpIndex(ty: ir.Type) ?usize {
+    return switch (sseAggregateReturnKind(ty) orelse return null) {
+        .gp_f64 => 0,
+        .f64_gp => 1,
+        else => null,
+    };
 }
 
 pub fn entryXmmDefinedBits(function: ir.Function) [8]u16 {
@@ -682,14 +699,13 @@ pub fn functionHasVariadicCall(function: ir.Function) bool {
     return false;
 }
 
-// Direct C variadic calls with ordinary pointer/i32/i64 arguments. The
-// existing scalar call owner supplies register/stack placement and AL = 0.
-// Floating, split-wide and indirect variadic calls remain separate boundaries.
-pub fn isSupportedPointerVariadicCall(call: ir.CallInst) bool {
+// The fixed parameter types must match the prototype. An unnamed float must
+// already have been promoted to double by the C frontend.
+pub fn isSupportedScalarVariadicCall(call: ir.CallInst) bool {
     if (!isVariadicCall(call) or call.callee_value != null or call.inline_asm != null or
         call.raw_args != null or call.operand_bundle != null or call.ret_attrs != null or
         call.args.items.len == 0 or call.args.items.len > 16 or
-        !(call.ret_ty == .void or call.ret_ty == .ptr or call.ret_ty.eql(.{ .int = 32 }) or call.ret_ty.eql(.{ .int = 64 }))) return false;
+        !(call.ret_ty == .void or call.ret_ty == .ptr or call.ret_ty == .float or call.ret_ty == .double or call.ret_ty.eql(.{ .int = 32 }) or call.ret_ty.eql(.{ .int = 64 }))) return false;
     if (call.calling_conv) |cc| if (!std.mem.eql(u8, cc, "ccc")) return false;
     var ty = std.mem.trim(u8, call.callee_function_ty.?, " \t");
     if (ty.len >= 2 and ty[0] == '(' and ty[ty.len - 1] == ')') ty = ty[1 .. ty.len - 1];
@@ -704,13 +720,24 @@ pub fn isSupportedPointerVariadicCall(call: ir.CallInst) bool {
             break;
         }
         if (fixed >= call.args.items.len) return false;
-        const expected: ir.Type = if (std.mem.eql(u8, text, "ptr")) .ptr else if (std.mem.eql(u8, text, "i32")) .{ .int = 32 } else if (std.mem.eql(u8, text, "i64")) .{ .int = 64 } else return false;
-        if (!call.args.items[fixed].ty.eql(expected)) return false;
+        const expected = call.args.items[fixed].ty;
+        const spelling: []const u8 = switch (expected) {
+            .ptr => "ptr",
+            .float => "float",
+            .double => "double",
+            .int => |bits| switch (bits) {
+                32 => "i32",
+                64 => "i64",
+                else => return false,
+            },
+            else => return false,
+        };
+        if (!std.mem.eql(u8, text, spelling)) return false;
         fixed += 1;
     }
     if (!variadic) return false;
-    for (call.args.items) |arg| {
-        if (!(arg.ty == .ptr or arg.ty.eql(.{ .int = 32 }) or arg.ty.eql(.{ .int = 64 }))) return false;
+    for (call.args.items, 0..) |arg, i| {
+        if (!(arg.ty == .ptr or arg.ty == .double or (arg.ty == .float and i < fixed) or arg.ty.eql(.{ .int = 32 }) or arg.ty.eql(.{ .int = 64 }))) return false;
         rejectUnsupportedCallArgAttrs(arg) catch return false;
     }
     return true;
@@ -722,7 +749,7 @@ pub fn rejectUnsupportedCallSignature(call: ir.CallInst) !void {
             return error.UnsupportedCallConvAbi;
         }
     }
-    if (isVariadicCall(call) and !isSupportedPointerVariadicCall(call)) return error.UnsupportedVarargsAbi;
+    if (isVariadicCall(call) and !isSupportedScalarVariadicCall(call)) return error.UnsupportedVarargsAbi;
 }
 
 fn rejectUnsupportedAbiAttrPayload(attrs: []const u8) !void {
@@ -1170,7 +1197,7 @@ test "call contracts variadic signatures retain exact fixed types and calling co
     defer module.deinit();
     var call = module.functions.items[0].blocks.items[0].instructions.items[0].kind.call;
     try rejectUnsupportedCallSignature(call);
-    try std.testing.expect(isSupportedPointerVariadicCall(call));
+    try std.testing.expect(isSupportedScalarVariadicCall(call));
     try std.testing.expect(functionHasVariadicCall(module.functions.items[0]));
     call.calling_conv = "fastcc";
     try std.testing.expectError(error.UnsupportedVarargsAbi, rejectUnsupportedCallSignature(call));
@@ -1179,6 +1206,8 @@ test "call contracts variadic signatures retain exact fixed types and calling co
     try std.testing.expectError(error.UnsupportedVarargsAbi, rejectUnsupportedCallSignature(call));
     call.callee_function_ty = "(ptr, ...)";
     call.ret_ty = .double;
+    try rejectUnsupportedCallSignature(call);
+    call.ret_ty = .fp128;
     try std.testing.expectError(error.UnsupportedVarargsAbi, rejectUnsupportedCallSignature(call));
 }
 
@@ -1193,20 +1222,22 @@ test "call contracts C integer varargs validate fixed argument types and scalar 
     );
     defer module.deinit();
     var call = module.functions.items[0].blocks.items[0].instructions.items[0].kind.call;
-    try std.testing.expect(isSupportedPointerVariadicCall(call));
-    for ([_]ir.Type{ .float, .double, .{ .int = 8 }, .{ .int = 128 }, .{ .aggregate = "{ i64, i64 }" } }) |ty| {
+    try std.testing.expect(isSupportedScalarVariadicCall(call));
+    call.args.items[2].ty = .double;
+    try std.testing.expect(isSupportedScalarVariadicCall(call));
+    for ([_]ir.Type{ .float, .{ .int = 8 }, .{ .int = 128 }, .{ .aggregate = "{ i64, i64 }" } }) |ty| {
         call.args.items[2].ty = ty;
-        try std.testing.expect(!isSupportedPointerVariadicCall(call));
+        try std.testing.expect(!isSupportedScalarVariadicCall(call));
     }
     call.args.items[2].ty = .{ .int = 32 };
     call.callee_function_ty = "(ptr, i32, ...)";
-    try std.testing.expect(!isSupportedPointerVariadicCall(call));
+    try std.testing.expect(!isSupportedScalarVariadicCall(call));
     call.callee_function_ty = "(ptr, ptr, ...)";
     call.callee_value = .{ .named = "%indirect" };
-    try std.testing.expect(!isSupportedPointerVariadicCall(call));
+    try std.testing.expect(!isSupportedScalarVariadicCall(call));
     call.callee_value = null;
     call.calling_conv = "fastcc";
-    try std.testing.expect(!isSupportedPointerVariadicCall(call));
+    try std.testing.expect(!isSupportedScalarVariadicCall(call));
 }
 
 test "call contracts advisory attributes preserve representation without admitting extension attributes" {

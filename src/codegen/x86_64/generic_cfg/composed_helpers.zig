@@ -138,8 +138,8 @@ fn sseAggregateLocEql(lhs: selector_types.SseAggregateLoc, rhs: selector_types.S
     if (std.meta.activeTag(lhs) != std.meta.activeTag(rhs)) return false;
     return switch (lhs) {
         .packed_f32x2 => |leaf| optionalSseLeafEql(leaf, rhs.packed_f32x2),
-        .split_f64x2 => |leaves| optionalSseLeafEql(leaves[0], rhs.split_f64x2[0]) and
-            optionalSseLeafEql(leaves[1], rhs.split_f64x2[1]),
+        .lanes => |leaves| optionalSseLeafEql(leaves[0], rhs.lanes[0]) and
+            optionalSseLeafEql(leaves[1], rhs.lanes[1]),
     };
 }
 

@@ -467,6 +467,10 @@ fn inspectCall(call: ir.CallInst) ?Diagnostic {
 }
 
 fn inspectExtractValue(extract: ir.ExtractValueInst) ?Diagnostic {
+    if (sysv_abi.mixedReturnGpIndex(extract.aggregate_ty)) |gp| {
+        const index: usize = if (std.mem.eql(u8, extract.indices, "0")) 0 else if (std.mem.eql(u8, extract.indices, "1")) 1 else return .{ .unsupported_value = "extractvalue-index" };
+        return if (extract.result_ty.eql(if (index == gp) .{ .int = 64 } else .double)) null else .{ .unsupported_type = "extractvalue-result" };
+    }
     if (extract.aggregate_ty != .aggregate) return .{ .unsupported_type = "extractvalue-aggregate" };
     const spelling = @import("word_pair_memory.zig").spelling;
     const ty: ir.Type = if (spelling(extract.aggregate_ty.aggregate, "{ptr,i1}")) .ptr else if (spelling(extract.aggregate_ty.aggregate, "{i8,i1}")) .{ .int = 8 } else if (spelling(extract.aggregate_ty.aggregate, "{i16,i1}")) .{ .int = 16 } else if (spelling(extract.aggregate_ty.aggregate, "{i32,i1}")) .{ .int = 32 } else if (spelling(extract.aggregate_ty.aggregate, "{i64,i1}")) .{ .int = 64 } else if (spelling(extract.aggregate_ty.aggregate, "{i128,i1}")) .{ .int = 128 } else return .{ .unsupported_type = "extractvalue-aggregate" };

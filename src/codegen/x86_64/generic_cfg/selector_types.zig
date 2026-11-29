@@ -49,7 +49,7 @@ pub const ValueLoc = union(enum) {
 
 pub const SseAggregateLoc = union(enum) {
     packed_f32x2: ?SseAggregateLeaf,
-    split_f64x2: [2]?SseAggregateLeaf,
+    lanes: [2]?SseAggregateLeaf,
 };
 
 pub const SseAggregateLeaf = struct {
@@ -59,6 +59,7 @@ pub const SseAggregateLeaf = struct {
     pub const Kind = enum {
         f32x2,
         f64,
+        word,
     };
 };
 
