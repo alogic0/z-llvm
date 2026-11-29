@@ -54,6 +54,11 @@ fn ordinary(access: anytype) bool {
     return !access.attrs.isBarrier() and access.attrs.syncscope == null and access.ty_addrspace == null and access.ptr_addrspace == null;
 }
 
+fn volatileAccess(access: anytype) bool {
+    return access.attrs.is_volatile and !access.attrs.isAtomic() and access.attrs.syncscope == null and
+        access.ty_addrspace == null and access.ptr_addrspace == null;
+}
+
 fn advisory(attrs: ?[]const u8) bool {
     return attrs == null or std.mem.eql(u8, std.mem.trim(u8, attrs.?, " \t"), "noundef");
 }
@@ -167,13 +172,11 @@ fn eligible(function: ir.Function, context: ?*const machine.ReadOnlyModuleContex
                 if (g.source_ty == .x86_fp80) found = true;
             },
             .load => |l| if (l.ty == .x86_fp80) {
-                if (!ordinary(l)) return false;
+                if (!ordinary(l) and !volatileAccess(l)) return false;
                 found = true;
             },
             .store => |s| if (s.ty == .x86_fp80) {
-                const plain_volatile = s.attrs.is_volatile and !s.attrs.isAtomic() and s.attrs.syncscope == null and
-                    s.ty_addrspace == null and s.ptr_addrspace == null;
-                if (!ordinary(s) and !plain_volatile) return false;
+                if (!ordinary(s) and !volatileAccess(s)) return false;
                 _ = value(s.value) catch return false;
                 found = true;
             },
@@ -281,7 +284,8 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                     changed = true;
                 },
                 .load => |l| if (l.ty == .x86_fp80) {
-                    copy.kind.load.ty = carrier;
+                    copy.kind.load.abi_x87_volatile_load = l.attrs.is_volatile;
+                    copy.kind.load.ty = if (l.attrs.is_volatile) home else carrier;
                     changed = true;
                 },
                 .store => |s| if (s.ty == .x86_fp80) {

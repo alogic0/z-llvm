@@ -520,6 +520,7 @@ pub const Instruction = union(enum) {
     /// Net RSP delta0; upper48 RDX bits are zero; flags are preserved.
     x87_st0_i80_rax_rdx,
     x87_compare_pop2: enum { quiet, signaling },
+    x87_load_tbyte_rcx,
     x87_store_tbyte_rcx,
     x87_load_eax_i32,
     x87_load_rax_i64,

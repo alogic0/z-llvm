@@ -659,6 +659,7 @@ pub const MemoryAttrs = struct {
 };
 
 pub const LoadInst = struct {
+    abi_x87_volatile_load: bool = false,
     ty: Type,
     ty_addrspace: ?[]const u8 = null,
     ptr: Value,

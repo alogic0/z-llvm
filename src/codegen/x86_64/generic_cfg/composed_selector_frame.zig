@@ -144,6 +144,7 @@ pub fn prepareStackFrameWithLiveness(selector: *ComposedBlockSelector, function:
             };
             if (instruction.kind == .phi) saw_phi = true;
             if (instruction.kind == .atomicrmw) saw_pair_intrinsic = true;
+            if (instruction.kind == .load and instruction.kind.load.abi_x87_volatile_load) saw_pair_intrinsic = true;
             if (instruction.kind == .cmpxchg) {
                 saw_pair_intrinsic = true;
                 atomic_slots = std.math.add(u32, atomic_slots, 2) catch return .{ .no_spill_envelope = "scalar-atomic-frame-size" };

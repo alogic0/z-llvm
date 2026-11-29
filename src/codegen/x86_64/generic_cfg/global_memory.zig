@@ -47,7 +47,7 @@ fn needsRewrite(allocator: std.mem.Allocator, function: ir.Function, context: *c
                 .call => |call| if (integerAddresses(call) or (memcpy(call) and
                     (addresses.fromValue(call.args.items[0].value) != null or addresses.fromValue(call.args.items[1].value) != null))) return true,
                 .store => |store| if (store.ptr_addrspace == null and (addresses.fromValue(store.ptr) != null or (store.ty == .ptr and store.ty_addrspace == null and addresses.fromValue(store.value) != null))) return true,
-                .load => |load| if (load.attrs.isAtomic() and load.ptr_addrspace == null and addresses.fromValue(load.ptr) != null) return true,
+                .load => |load| if ((load.attrs.isAtomic() or load.abi_x87_volatile_load) and load.ptr_addrspace == null and addresses.fromValue(load.ptr) != null) return true,
                 .atomicrmw => |rmw| if (addresses.fromValue(rmw.ptr) != null or (rmw.ty == .ptr and addresses.fromValue(rmw.value) != null)) return true,
                 .cmpxchg => |cmp| if (addresses.fromValue(cmp.ptr) != null or (cmp.ty == .ptr and
                     (addresses.fromValue(cmp.expected) != null or addresses.fromValue(cmp.replacement) != null))) return true,
@@ -130,7 +130,7 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                     copy.kind.store.ptr = try materialize(allocator, function, &block, &serial, store.ptr);
                     if (store.ty == .ptr and store.ty_addrspace == null) copy.kind.store.value = try materialize(allocator, function, &block, &serial, store.value);
                 },
-                .load => |load| if (load.attrs.isAtomic() and load.ptr_addrspace == null) {
+                .load => |load| if ((load.attrs.isAtomic() or load.abi_x87_volatile_load) and load.ptr_addrspace == null) {
                     copy.kind.load.ptr = try materialize(allocator, function, &block, &serial, load.ptr);
                 },
                 .atomicrmw => |rmw| {

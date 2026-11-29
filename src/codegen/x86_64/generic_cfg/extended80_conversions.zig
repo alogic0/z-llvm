@@ -7,6 +7,26 @@ const Selector = state.ComposedBlockSelector;
 const x87 = @import("extended80_arithmetic.zig");
 const Diagnostic = @import("inspection.zig").Diagnostic;
 
+/// One FLDT reads the full 80-bit value without touching ABI padding. The
+/// private register-pair home then carries it like other x87 SSA values.
+pub fn loadVolatile(selector: *Selector, name: []const u8, load: ir.LoadInst) !?Diagnostic {
+    if (!load.attrs.is_volatile or load.attrs.isAtomic() or load.attrs.syncscope != null or
+        load.ty_addrspace != null or load.ptr_addrspace != null or !load.ty.eql(.{ .int = 128 }))
+        return .{ .unsupported_type = "extended80-volatile-load" };
+    const source = state.resolveValue(selector, load.ptr) orelse return .{ .unsupported_value = "extended80-volatile-source" };
+    switch (source) {
+        .stack128, .arg64, .scratch64, .spill64, .rax => {},
+        else => return .{ .unsupported_value = "extended80-volatile-source" },
+    }
+    const output = state.allocatePairSpillSlots(selector, name) orelse return .{ .no_spill_envelope = "extended80-volatile-output" };
+    try state.materializeLocIntoLoc(selector, source, .{ .scratch64 = .rcx });
+    try state.clobberAccumulator(selector);
+    try state.clobberArgReg(selector, .rdx);
+    try state.emitEflagsInstruction(selector, .x87_load_tbyte_rcx, .preserve);
+    try x87.storePair(selector, name, output);
+    return null;
+}
+
 /// A volatile long double store writes ten bytes in one FSTPT, leaving the
 /// final six bytes of a SysV stack slot untouched.
 pub fn storeVolatile(selector: *Selector, store: ir.StoreInst) !?Diagnostic {

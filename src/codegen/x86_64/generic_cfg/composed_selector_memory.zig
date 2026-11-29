@@ -104,6 +104,7 @@ pub fn lowerAlloca(selector: *ComposedBlockSelector, result: ?[]const u8, alloca
 
 pub fn lowerLoad(selector: *ComposedBlockSelector, result: ?[]const u8, load: ir.LoadInst) !?Diagnostic {
     const result_name = result orelse return .{ .unsupported_value = "composed-block-missing-result" };
+    if (load.abi_x87_volatile_load) return @import("extended80_conversions.zig").loadVolatile(selector, result_name, load);
     if (load.attrs.is_volatile and (load.ty_addrspace != null or load.ptr_addrspace != null)) return .{ .no_emitter = "composed-block-load-barrier" };
     // Keep a volatile floating read as one scalar memory operation, even if
     // other users could treat the address as a constant table.
