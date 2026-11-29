@@ -101,6 +101,16 @@ pub fn indexedSuffix(text: []const u8, prefix: []const u8) ?usize {
     return result;
 }
 
+/// Match reserved namespace prefixes in the decoded LLVM spelling.
+pub fn startsWith(text: []const u8, prefix: []const u8) bool {
+    if (text.len == 0 or text[0] != '"') return std.mem.startsWith(u8, text, prefix);
+    const name = parse(text) orelse return false;
+    if (name != .named) return false;
+    var bytes = name.named;
+    for (prefix) |expected| if (bytes.next() != expected) return false;
+    return true;
+}
+
 /// Hash maps over verified identifiers must use the same decoded identity as
 /// reference comparisons, including the separate numbered-slot namespace.
 pub const Context = struct {

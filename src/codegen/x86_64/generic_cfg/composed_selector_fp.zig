@@ -130,6 +130,12 @@ fn lowerFpRegisterBinary(selector: *ComposedBlockSelector, result_name: []const 
     if (binary.op == .fsub and isScalarFneg(binary.lhs, bits)) {
         return lowerScalarFneg(selector, result_name, binary, bits);
     }
+    return lowerScalarArithmetic(selector, result_name, binary, bits);
+}
+
+/// Emit the arithmetic instruction even for -0 minus a value. Constrained
+/// subtraction observes dynamic rounding and exceptions on signaling NaNs.
+pub fn lowerScalarArithmetic(selector: *ComposedBlockSelector, result_name: []const u8, binary: ir.BinaryInst, bits: u16) !?Diagnostic {
     const dst = fpValueReg(selector, binary.lhs, bits) orelse blk: {
         const rhs_reg = fpValueReg(selector, binary.rhs, bits);
         break :blk firstXmmExcept(rhs_reg);
@@ -369,8 +375,11 @@ pub fn lowerFcmp(selector: *ComposedBlockSelector, result: ?[]const u8, fcmp: ir
     if (halfOeqZeroSource(fcmp)) |source_value| return lowerHalfOeqZero(selector, result_name, source_value);
     if (fcmp.operand_ty == .half) return lowerHalfFcmp(selector, result_name, fcmp);
     const bits = fpBits(fcmp.operand_ty) orelse return .{ .no_emitter = "composed-block-fcmp-type" };
+    return lowerScalarCompare(selector, result_name, fcmp, bits, .ordinary);
+}
 
-    if (fcmp.predicate != .false and fcmp.predicate != .true) {
+pub fn lowerScalarCompare(selector: *ComposedBlockSelector, result_name: []const u8, fcmp: ir.FcmpInst, bits: u16, mode: enum { ordinary, quiet, signaling }) !?Diagnostic {
+    if (mode != .ordinary or (fcmp.predicate != .false and fcmp.predicate != .true)) {
         const lhs = fpValueReg(selector, fcmp.lhs, bits) orelse blk: {
             const rhs_reg = fpValueReg(selector, fcmp.rhs, bits);
             break :blk firstXmmExcept(rhs_reg);
@@ -383,9 +392,9 @@ pub fn lowerFcmp(selector: *ComposedBlockSelector, result: ?[]const u8, fcmp: ir
         };
         try selector_state.clobberAccumulator(selector);
         try selector.machine.instructions.append(selector.allocator, if (bits == 32)
-            .{ .ucomiss = .{ .dst = lhs, .src = rhs } }
+            .{ .ucomiss = .{ .dst = lhs, .src = rhs, .signaling = mode == .signaling } }
         else
-            .{ .ucomisd = .{ .dst = lhs, .src = rhs } });
+            .{ .ucomisd = .{ .dst = lhs, .src = rhs, .signaling = mode == .signaling } });
     } else {
         try selector_state.clobberAccumulator(selector);
     }

@@ -473,6 +473,7 @@ pub const Instruction = union(enum) {
     cvtsi2sd_rdi_xmm0,
     cvttss2si_xmm0_eax,
     cvttsd2si_xmm0_eax,
+    cvtt_fp_xmm0_rax: struct { double: bool, unsigned: bool },
     cvtsd2ss_xmm0_xmm0,
     cvtss2sd_xmm0_xmm0,
     cvtsd2ss_xmm: struct {
@@ -499,10 +500,12 @@ pub const Instruction = union(enum) {
     ucomisd: struct {
         src: XmmReg,
         dst: XmmReg,
+        signaling: bool = false,
     },
     ucomiss: struct {
         src: XmmReg,
         dst: XmmReg,
+        signaling: bool = false,
     },
     set_fcmp_eax: ir.FcmpPredicate,
     ucomisd_xmm1_xmm0,
