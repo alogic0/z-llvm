@@ -63,6 +63,14 @@ pub fn classify(call: ir.CallInst) ?Operation {
     const runtime = @import("linux_runtime_asm.zig");
     if (runtime.plain(call)) {
         const default_clobbers = "~{dirflag},~{fpsr},~{flags}";
+        if (asm_value.sideeffect and asm_value.template.len == 0 and call.ret_ty == .void and
+            call.args.items.len == 2 and std.mem.eql(u8, asm_value.constraints, "X,X," ++ default_clobbers))
+        {
+            for (call.args.items) |arg| {
+                if (arg.ty != .ptr or arg.attrs != null or arg.abi_x87_memory or arg.abi_split_integer) return null;
+            }
+            return .compiler_barrier;
+        }
         if (asm_value.template.len == 0 and call.ret_ty.eql(.{ .int = 64 }) and call.args.items.len == 1 and
             std.mem.eql(u8, asm_value.constraints, "=r,0,~{memory}," ++ default_clobbers))
         {
