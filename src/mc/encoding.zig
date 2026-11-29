@@ -2363,7 +2363,7 @@ pub fn instructionSize(instruction: x86_64.Instruction) u32 {
         .load_rax_ptr_eax => 2,
         .load_arg_ptr_eax => |reg| if (reg.rexB()) 3 else 2,
         .load_arg_ptr_disp8_rax => |load| 3 + if (load.offset == 0) @as(u32, 0) else 1,
-        .load_arg_ptr_disp32_rax => |load| (if (load.reg.rexB()) @as(u32, 1) else 0) + 6,
+        .load_arg_ptr_disp32_rax => 7,
         .load_arg_ptr_disp8_eax => |load| (if (load.reg.rexB()) @as(u32, 1) else 0) + 2 + if (load.offset == 0) @as(u32, 0) else 1,
         .load_arg_ptr_disp8_u8_eax => |load| (if (load.reg.rexB()) @as(u32, 1) else 0) + 3 + if (load.offset == 0) @as(u32, 0) else 1,
         .load_arg_ptr_disp8_u16_eax => |load| (if (load.reg.rexB()) @as(u32, 1) else 0) + 3 + if (load.offset == 0) @as(u32, 0) else 1,

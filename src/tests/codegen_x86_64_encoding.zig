@@ -127,6 +127,21 @@ test "x86_64 encoding executes baseline i64 popcount without POPCNT" {
     }) |case| try std.testing.expectEqual(case[1], popcount(case[0]));
 }
 
+test "x86_64 call contracts count full REX.W for disp32 word loads" {
+    var machine = codegen.x86_64.MachineFunction.init("byval_words", .{ .int = 64 });
+    defer machine.deinit(std.testing.allocator);
+    try machine.instructions.appendSlice(std.testing.allocator, &.{
+        .{ .load_arg_ptr_disp32_rax = .{ .reg = .rdi, .offset = 0 } },
+        .{ .load_arg_ptr_disp32_rax = .{ .reg = .r8, .offset = 8 } },
+        .ret,
+    });
+    const bytes = try mc.encoding.encodeFunction(std.testing.allocator, machine);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expectEqualSlices(u8, &.{ 0x48, 0x8b, 0x87, 0, 0, 0, 0, 0x49, 0x8b, 0x80, 8, 0, 0, 0, 0xc3 }, bytes);
+    for (machine.instructions.items[0..2]) |inst|
+        try std.testing.expectEqual(@as(u32, 7), mc.encoding.instructionSize(inst));
+}
+
 test "x86_64 encoding sizes i64 add before direct call relocation" {
     var machine = codegen.x86_64.MachineFunction.init("add64_call", .{ .int = 64 });
     defer machine.deinit(std.testing.allocator);
