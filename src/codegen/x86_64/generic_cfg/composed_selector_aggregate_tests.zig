@@ -132,7 +132,8 @@ test "x86_64 verifier rejects incomplete SSE aggregate return registers" {
 
     var missing_word = machine.MachineFunction.init("missing_word", .{ .aggregate = "{ i64, double }" });
     defer missing_word.deinit(std.testing.allocator);
-    try missing_word.instructions.appendSlice(std.testing.allocator, &.{ .{ .mov_imm64_xmm0 = 0 }, .ret });
+    missing_word.entry_xmm_defined_bits[1] = 64;
+    try missing_word.instructions.appendSlice(std.testing.allocator, &.{ .movapd_xmm1_xmm0, .ret });
     try std.testing.expectError(error.ReturnRegisterUndefined, verify.verifyFunction(missing_word));
 }
 
