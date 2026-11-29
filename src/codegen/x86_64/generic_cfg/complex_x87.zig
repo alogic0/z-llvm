@@ -205,7 +205,7 @@ pub fn transfer(selector: *state.ComposedBlockSelector, result: ?[]const u8, cal
         try state.clobberArgReg(selector, .rdx);
         try selector.machine.instructions.append(selector.allocator, .{ .reload_rsp_rax = h.lo });
         try selector.machine.instructions.append(selector.allocator, .{ .reload_arg64_rsp = .{ .reg = .rdx, .frame_index = h.hi } });
-        try state.emitEflagsInstruction(selector, .i80_rax_rdx_st0, .preserve);
+        try state.emitEflagsInstruction(selector, .i80_rax_rdx_st0, .clobber);
     } else {
         const name = result orelse return .{ .no_emitter = "complex-x87-pop-shape" };
         if (call.args.items.len != 0 or !call.ret_ty.eql(i128_ty)) return .{ .no_emitter = "complex-x87-pop-shape" };

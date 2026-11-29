@@ -298,7 +298,7 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                     copy.kind.call.args = try call.args.clone(allocator);
                     for (copy.kind.call.args.items) |*arg| if (arg.ty == .x86_fp80) {
                         arg.ty = carrier;
-                        arg.value = if (native_sqrt) try b.returnValue(arg.value) else try value(arg.value);
+                        arg.value = if (native_sqrt or call.complex_x87_action == .push) try b.returnValue(arg.value) else try value(arg.value);
                         arg.abi_x87_memory = true;
                     };
                     if (call.ret_ty == .x86_fp80) {
