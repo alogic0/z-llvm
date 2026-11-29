@@ -102,6 +102,17 @@ pub fn parseCall(allocator: std.mem.Allocator, result: ?[]const u8, text: []cons
         call.raw_args = args_text;
     } else {
         try parseCallArgs(allocator, &call, args_text);
+        if (ubsanHandlerArgumentCount(call.callee)) |count| {
+            if (result != null or call.ret_ty != .void or call.ret_attrs != null or call.args.items.len != count or
+                call.args.items[0].ty != .ptr or call.callee_function_ty != null or call.operand_bundle != null or
+                (call.calling_conv != null and !std.mem.eql(u8, call.calling_conv.?, "ccc")))
+                return error.UnsupportedInstrumentationCall;
+            // ValueHandle is uintptr_t in the supported x86-64 runtime ABI.
+            for (call.args.items, 0..) |arg, i| {
+                if (arg.attrs) |attrs| if (!std.mem.eql(u8, attrs, "noundef")) return error.UnsupportedInstrumentationCall;
+                if (i != 0 and (arg.ty != .int or arg.ty.int != 64)) return error.UnsupportedInstrumentationCall;
+            }
+        }
     }
 
     return .{
@@ -293,8 +304,25 @@ pub fn hasInlineAsmMemoryConstraintCode(text: []const u8) bool {
 pub fn isUnsupportedInstrumentationCallee(name: []const u8) bool {
     return std.mem.startsWith(u8, name, "__sanitizer_") or
         std.mem.startsWith(u8, name, "__tsan_") or
-        std.mem.startsWith(u8, name, "__ubsan_") or
+        (std.mem.startsWith(u8, name, "__ubsan_") and ubsanHandlerArgumentCount(name) == null) or
         std.mem.startsWith(u8, name, "llvm.ubsan.");
+}
+
+fn ubsanHandlerArgumentCount(name: []const u8) ?usize {
+    const prefix = "__ubsan_handle_";
+    if (!std.mem.startsWith(u8, name, prefix)) return null;
+    return std.StaticStringMap(usize).initComptime(.{
+        .{ "add_overflow", 3 },
+        .{ "sub_overflow", 3 },
+        .{ "mul_overflow", 3 },
+        .{ "negate_overflow", 2 },
+        .{ "pointer_overflow", 3 },
+        .{ "out_of_bounds", 2 },
+        .{ "type_mismatch_v1", 2 },
+        .{ "divrem_overflow", 3 },
+        .{ "shift_out_of_bounds", 3 },
+        .{ "load_invalid_value", 2 },
+    }).get(name[prefix.len..]);
 }
 
 pub fn validateDebugIntrinsicArgs(callee: []const u8, text: []const u8) !void {

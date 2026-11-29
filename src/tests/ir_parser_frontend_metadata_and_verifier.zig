@@ -307,16 +307,46 @@ test "parser rejects sanitizer instrumentation calls explicitly" {
     try std.testing.expectError(error.UnsupportedInstrumentationCall, ir.Module.parse(std.testing.allocator, tsan_call));
 
     const ubsan_call =
-        \\declare void @__ubsan_handle_add_overflow(ptr, i64, i64)
+        \\declare void @__ubsan_handle_dynamic_type_cache_miss(ptr, i64, i64)
         \\
         \\define void @instrumented_ubsan(ptr %data, i64 %lhs, i64 %rhs) {
         \\entry:
-        \\  call void @__ubsan_handle_add_overflow(ptr %data, i64 %lhs, i64 %rhs)
+        \\  call void @__ubsan_handle_dynamic_type_cache_miss(ptr %data, i64 %lhs, i64 %rhs)
         \\  ret void
         \\}
         \\
     ;
     try std.testing.expectError(error.UnsupportedInstrumentationCall, ir.Module.parse(std.testing.allocator, ubsan_call));
+}
+
+test "supported UBSan handlers retain their external ABI" {
+    const input =
+        \\declare void @__ubsan_handle_add_overflow(ptr, i64, i64)
+        \\declare void @__ubsan_handle_out_of_bounds(ptr, i64)
+        \\define void @report(ptr %data, i64 %lhs, i64 %rhs) {
+        \\entry:
+        \\  call void @__ubsan_handle_add_overflow(ptr %data, i64 %lhs, i64 %rhs)
+        \\  call void @__ubsan_handle_out_of_bounds(ptr %data, i64 %lhs)
+        \\  ret void
+        \\}
+        \\
+    ;
+    var module = try ir.Module.parse(std.testing.allocator, input);
+    defer module.deinit();
+    try module.verify();
+
+    inline for (.{
+        "call void @__ubsan_handle_add_overflow(ptr null, i64 1)",
+        "call void @__ubsan_handle_add_overflow(ptr null, i64 1, i32 2)",
+        "call void @__ubsan_handle_type_mismatch_v1(ptr null, ptr null)",
+        "call void @__ubsan_handle_out_of_bounds(ptr null, i32 1)",
+        "call void @__ubsan_handle_out_of_bounds(i64 0, i64 1)",
+        "call fastcc void @__ubsan_handle_out_of_bounds(ptr null, i64 1)",
+        "call void @__ubsan_handle_out_of_bounds(ptr byval(i64) null, i64 1)",
+    }) |bad_call| {
+        const ir_text = "define void @bad() {\nentry:\n  " ++ bad_call ++ "\n  ret void\n}\n";
+        try std.testing.expectError(error.UnsupportedInstrumentationCall, ir.Module.parse(std.testing.allocator, ir_text));
+    }
 }
 
 test "parser preserves llvm trap intrinsic call" {
