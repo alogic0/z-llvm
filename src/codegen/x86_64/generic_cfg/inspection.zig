@@ -255,7 +255,8 @@ fn isVectorOperand(value: ir.Value, ty: ir.Type) bool {
 
 fn inspectCast(cast: ir.CastInst) ?Diagnostic {
     if (cast.abi_x87_conversion) {
-        if (cast.op == .sitofp and cast.from_ty.eql(.{ .int = 32 }) and cast.to_ty.eql(.{ .int = 128 })) return null;
+        if (cast.op == .sitofp and (cast.from_ty.eql(.{ .int = 32 }) or cast.from_ty.eql(.{ .int = 64 })) and cast.to_ty.eql(.{ .int = 128 })) return null;
+        if (cast.op == .fptosi and (cast.to_ty.eql(.{ .int = 32 }) or cast.to_ty.eql(.{ .int = 64 })) and cast.from_ty.eql(.{ .int = 128 })) return null;
         if (cast.op == .fpext and (cast.from_ty == .float or cast.from_ty == .double) and cast.to_ty.eql(.{ .int = 128 })) return null;
         if (cast.op == .fptrunc and (cast.to_ty == .float or cast.to_ty == .double) and cast.from_ty.eql(.{ .int = 128 })) return null;
         return .{ .unsupported_type = "x87-conversion" };
