@@ -648,6 +648,13 @@ fn lowerFpAbs(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir.Ca
 }
 
 fn lowerSystemAssembly(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir.CallInst, operation: @import("../inline_asm.zig").Operation) !?Diagnostic {
+    if (operation == .compiler_barrier or operation == .spin_pause) {
+        if (result != null) return .{ .unsupported_value = "void-inline-asm-result" };
+        // Memory effects remain in IR until instruction selection. The x86
+        // compiler barrier needs no code and PAUSE preserves registers and EFLAGS.
+        if (operation == .spin_pause) try selector_state.emitEflagsInstruction(selector, .pause, .preserve);
+        return null;
+    }
     if (operation == .read_thread_pointer) {
         const name = result orelse return .{ .unsupported_value = "inline-asm-result" };
         var definition = try selector_state.AccumulatorDefinitionTransaction.begin(selector);
@@ -712,7 +719,7 @@ fn lowerSystemAssembly(selector: *ComposedBlockSelector, result: ?[]const u8, ca
     } else if (try selector_state.spillLiveCallerClobbersForCall(selector)) |diagnostic| return diagnostic;
     if (try selector_state.preserveFixedCallInputs(selector, call)) |diagnostic| return diagnostic;
     switch (operation) {
-        .unsigned_divide, .valgrind_client_request, .read_thread_pointer => unreachable,
+        .compiler_barrier, .spin_pause, .unsigned_divide, .valgrind_client_request, .read_thread_pointer => unreachable,
         .munmap_exit => {
             for (call.args.items, [_]ArgReg{ .rdi, .rsi }) |arg, reg| {
                 if (try lowerDirectCallArg(selector, arg, reg)) |diagnostic| return diagnostic;

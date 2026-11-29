@@ -818,6 +818,7 @@ pub const Instruction = union(enum) {
     /// Preserves registers, flags and the stack frame.
     indirect_jump: struct { reg: ArgReg, targets: []const []const u8 },
     syscall,
+    pause,
     ud2,
     ret,
     tail_jump_rax,

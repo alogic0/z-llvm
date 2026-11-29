@@ -180,3 +180,46 @@ test "system assembly snapshot validates full layout and an unused syscall resul
     try std.testing.expectEqual(size, bytes.len);
     try std.testing.expect(std.mem.indexOf(u8, bytes, &.{ 0x48, 0x89, 0x87, 0x80, 0, 0, 0 }) != null);
 }
+
+test "standalone GNU asm emits PAUSE and preserves the empty memory barrier" {
+    const text =
+        \\define void @wait() {
+        \\entry:
+        \\  call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"()
+        \\  call void asm sideeffect "pause", "~{dirflag},~{fpsr},~{flags}"()
+        \\  ret void
+        \\}
+    ;
+    const gpa = std.testing.allocator;
+    var module = try ir.Module.parse(gpa, text);
+    defer module.deinit();
+    try module.verify();
+    const function = module.functions.items[0];
+    const ops = function.blocks.items[0].instructions.items;
+    try std.testing.expect(asm_forms.classify(ops[0].kind.call).? == .compiler_barrier);
+    try std.testing.expect(asm_forms.classify(ops[1].kind.call).? == .spin_pause);
+    var machine = try codegen.x86_64.lowerFunctionWithOptions(gpa, "x86_64-unknown-linux-gnu", function, .{ .generic_cfg_selector = true });
+    defer machine.deinit(gpa);
+    var pause_count: usize = 0;
+    for (machine.instructions.items) |op| if (op == .pause) {
+        pause_count += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 1), pause_count);
+    const bytes = try encoding.encodeFunction(gpa, machine);
+    defer gpa.free(bytes);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &.{ 0xf3, 0x90 }) != null);
+    try std.testing.expectEqual(@as(u32, 2), encoding.instructionSize(.pause));
+    for (0..6) |i| {
+        var call = ops[1].kind.call;
+        switch (i) {
+            0 => call.inline_asm.?.sideeffect = false,
+            1 => call.inline_asm.?.constraints = "~{rax},~{dirflag},~{fpsr},~{flags}",
+            2 => call.inline_asm.?.template = "pause;pause",
+            3 => call.ret_ty = .{ .int = 32 },
+            4 => call.tail_kind = "musttail",
+            5 => call.operand_bundle = "[ \"deopt\"() ]",
+            else => unreachable,
+        }
+        try std.testing.expect(asm_forms.classify(call) == null);
+    }
+}
