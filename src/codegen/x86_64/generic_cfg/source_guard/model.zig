@@ -440,7 +440,7 @@ pub const residual_function_fingerprints = [_]FunctionFingerprint{
     .{ .source = "composed_selector_fp.zig", .function = "lowerHalfFadd", .body_sha256 = "017cf5df4a1e73f5b342c9f2714c952b3479cffb13b662ec9291b34cfa3e3fb0" },
     .{ .source = "composed_selector_fp.zig", .function = "lowerCopySign", .body_sha256 = "3cc9a52f65a3ae0aa7a02f815c529662218ab923b2658aa8d8530937a2fee831" },
     .{ .source = "composed_selector_fp.zig", .function = "materializeFpValue", .body_sha256 = "0127e07639dabb6ece03faf1cc240af3547904a1124fe2a4ed76a6f52e136645" },
-    .{ .source = "composed_selector_fp.zig", .function = "lowerScalarCompare", .body_sha256 = "fa502ad214048f3afb55e11dd87872af687fef9816470ea4c59ee34840665484" },
+    .{ .source = "composed_selector_fp.zig", .function = "lowerScalarCompare", .body_sha256 = "91506e0e848043bcf2453771db816dab0c8162159e863062782faadbd3638d39" },
     .{ .source = "composed_selector_fp.zig", .function = "lowerHalfOeqZero", .body_sha256 = "de1f42d09aebc6de4e9f5c35aeb59330f2e6871443d66e0b870eb46df603aeb5" },
     .{ .source = "composed_selector_fp.zig", .function = "lowerHalfFcmp", .body_sha256 = "e429cc984c62e169d1d294144f8fb330aa6c4fc6b2fc8e7aec4ab2b40bdf194b" },
     .{ .source = "composed_selector_fp.zig", .function = "lowerFpIntBitcast", .body_sha256 = "54c0dbd622d42442c3251405354de8ff38d9f9de6543a4e7773b8beaf7d4795b" },

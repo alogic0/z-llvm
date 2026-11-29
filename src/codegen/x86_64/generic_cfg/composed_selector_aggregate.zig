@@ -66,7 +66,8 @@ pub fn lowerInsertValue(selector: *ComposedBlockSelector, result: ?[]const u8, i
     return null;
 }
 
-pub fn emitReturn(selector: *ComposedBlockSelector, value: ir.Value, kind: sysv_abi.SseAggregateReturnKind) !void {
+// Copy the SSE lanes and leave any INTEGER lane to the ordinary scalar return path.
+pub fn emitReturn(selector: *ComposedBlockSelector, value: ir.Value, kind: sysv_abi.SseAggregateReturnKind) !?ir.Value {
     const loc = selector_state.resolveValue(selector, value) orelse return error.UnsupportedCodegenValue;
     const aggregate = switch (loc) {
         .aggregate_sse => |aggregate| aggregate,
@@ -88,24 +89,26 @@ pub fn emitReturn(selector: *ComposedBlockSelector, value: ir.Value, kind: sysv_
             };
             const first = leaves[0] orelse return error.UnsupportedCodegenValue;
             const second = leaves[1] orelse return error.UnsupportedCodegenValue;
-            const first_loc = selector_state.valueLoc(selector, first.name) orelse return error.UnsupportedCodegenValue;
-            const second_loc = selector_state.valueLoc(selector, second.name) orelse return error.UnsupportedCodegenValue;
-            if (kind != .split_f64x2) {
-                const gp = if (kind == .gp_f64) first else second;
-                const fp = if (kind == .gp_f64) second else first;
-                if (gp.kind != .word or fp.kind != .f64) return error.UnsupportedCodegenValue;
-                const fp_loc = if (kind == .gp_f64) second_loc else first_loc;
-                try materializeF64Loc(selector, fp_loc, .xmm0);
-                try selector_state.emitValueIntoRax(selector, .{ .named = gp.name });
-                return;
-            }
-            if (first.kind != .f64 or second.kind != .f64) return error.UnsupportedCodegenValue;
-            const scratch = splitReturnScratch(first_loc, second_loc);
+            const fp = if (kind == .gp_f64) second else first;
+            if (fp.kind != .f64) return error.UnsupportedCodegenValue;
+            const first_loc = selector_state.valueLoc(selector, fp.name) orelse return error.UnsupportedCodegenValue;
+            const second_loc = if (kind == .split_f64x2)
+                selector_state.valueLoc(selector, second.name) orelse return error.UnsupportedCodegenValue
+            else
+                null;
+            const scratch = if (second_loc) |loc2| splitReturnScratch(first_loc, loc2) else .xmm0;
             try materializeF64Loc(selector, first_loc, scratch);
-            try materializeF64Loc(selector, second_loc, .xmm1);
+            if (second_loc == null) {
+                const gp = if (kind == .gp_f64) first else second;
+                if (gp.kind != .word) return error.UnsupportedCodegenValue;
+                return .{ .named = gp.name };
+            }
+            if (second.kind != .f64) return error.UnsupportedCodegenValue;
+            try materializeF64Loc(selector, second_loc.?, .xmm1);
             try selector.machine.instructions.append(selector.allocator, .{ .movapd_xmm = .{ .dst = .xmm0, .src = scratch } });
         },
     }
+    return null;
 }
 
 fn requireOnlyInsertUse(selector: *ComposedBlockSelector, function: ir.Function, name: []const u8, aggregate_ty: ir.Type) !void {

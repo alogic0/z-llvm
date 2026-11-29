@@ -231,15 +231,20 @@ pub fn lowerReturn(selector: *ComposedBlockSelector, ret: anytype) !?Diagnostic 
         try emitReturnEpilogue(selector);
         return null;
     }
+    var scalar_ret = ret;
     if (sysv_abi.sseAggregateReturnKind(ret.ty)) |kind| {
         const value = ret.value orelse return .{ .unsupported_value = "composed-block-missing-ret-value" };
-        selector_aggregate.emitReturn(selector, value, kind) catch return .{ .unsupported_value = "composed-block-aggregate-ret-value" };
-        try emitReturnEpilogue(selector);
-        return null;
+        const gp = selector_aggregate.emitReturn(selector, value, kind) catch return .{ .unsupported_value = "composed-block-aggregate-ret-value" };
+        if (gp == null) {
+            try emitReturnEpilogue(selector);
+            return null;
+        }
+        scalar_ret.ty = .{ .int = 64 };
+        scalar_ret.value = gp;
     }
-    const bits = intBits(ret.ty) orelse return .{ .no_emitter = "composed-block-ret-type" };
+    const bits = intBits(scalar_ret.ty) orelse return .{ .no_emitter = "composed-block-ret-type" };
     if (!((bits > 0 and bits <= 64 and bits != 52) or bits == 128)) return .{ .no_emitter = "composed-block-ret-width" };
-    const operand = ret.value orelse return .{ .unsupported_value = "composed-block-missing-ret-value" };
+    const operand = scalar_ret.value orelse return .{ .unsupported_value = "composed-block-missing-ret-value" };
     // Any integer bit pattern is a valid choice for an LLVM undef result.
     const value: ir.Value = if (operand == .undef) .{ .int = 0 } else operand;
     switch (value) {
