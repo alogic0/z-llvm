@@ -1899,6 +1899,8 @@ pub fn encodeFunction(allocator: std.mem.Allocator, function: x86_64.MachineFunc
             .base64_raw_args_to_decode4_regs => try bytes.appendSlice(allocator, base64RawArgsToDecode4RegsBytes()),
             .base64_decode4_from_table_rax => try bytes.appendSlice(allocator, base64Decode4FromTableRaxBytes()),
             .syscall => try bytes.appendSlice(allocator, &.{ 0x0f, 0x05 }),
+            .stack_guard_save => |disp| try @import("../codegen/x86_64/stack_guard.zig").encode(&bytes, allocator, disp, false),
+            .stack_guard_check => |disp| try @import("../codegen/x86_64/stack_guard.zig").encode(&bytes, allocator, disp, true),
             .pause => try bytes.appendSlice(allocator, &.{ 0xf3, 0x90 }),
             .ud2 => try bytes.appendSlice(allocator, &.{ 0x0f, 0x0b }),
             .je => |label| {
@@ -2417,6 +2419,8 @@ pub fn instructionSize(instruction: x86_64.Instruction) u32 {
         .base64_raw_args_to_decode4_regs => @intCast(base64RawArgsToDecode4RegsBytes().len),
         .base64_decode4_from_table_rax => @intCast(base64Decode4FromTableRaxBytes().len),
         .syscall => 2,
+        .stack_guard_save => @import("../codegen/x86_64/stack_guard.zig").save_size,
+        .stack_guard_check => @import("../codegen/x86_64/stack_guard.zig").check_size,
         .pause, .ud2 => 2,
         .je, .jne, .jo, .jc, .jp, .js, .jae, .jle => 6,
         .jmp => 5,

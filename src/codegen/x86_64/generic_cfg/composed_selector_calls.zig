@@ -240,7 +240,7 @@ pub fn lowerCall(selector: *ComposedBlockSelector, result: ?[]const u8, call: ir
     if (selector.terminal_tail_call) {
         if (stack_count != 0 or ret_bits == 128) return .{ .no_emitter = "scalar-tail-stack-or-return" };
         if (indirect_target) |frame| try selector.machine.instructions.append(selector.allocator, .{ .load_stack_disp32_rax = try frame.byteOffset() });
-        if (selector.stack_frame_bytes != 0) try selector_frame.appendAddRsp(selector, selector.stack_frame_bytes);
+        try selector_frame.releaseForReturn(selector);
         const transfer: x86_64_machine.Instruction = if (indirect_target != null) .tail_jump_rax else .{ .direct_jump = call.callee };
         try selector_state.emitEflagsInstruction(selector, transfer, .preserve);
         return null;

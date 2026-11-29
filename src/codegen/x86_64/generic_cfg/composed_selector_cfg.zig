@@ -284,7 +284,7 @@ pub fn emitReturnEpilogue(selector: *ComposedBlockSelector) !void {
         try selector.machine.instructions.append(selector.allocator, .{ .jmp = label });
         return;
     }
-    if (selector.stack_frame_bytes != 0) try selector_frame.appendAddRsp(selector, selector.stack_frame_bytes);
+    try selector_frame.releaseForReturn(selector);
     try selector.machine.instructions.append(selector.allocator, .ret);
 }
 

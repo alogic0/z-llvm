@@ -96,6 +96,7 @@ pub const CodegenEmitOptions = struct {
     dwarf_lines: bool = false,
     noexecstack: bool = false,
     gnu_assembly: bool = false,
+    stack_guards: bool = false,
     // Structured modules provide their own direct helper definitions. Imported
     // Zig IR retains the existing external runtime/linker boundary policy.
     resolve_direct_definitions: bool = false,
@@ -526,6 +527,7 @@ pub fn emitCodegenModule(
         .emit_all_globals = options.codegen_reachable,
         .debug_metadata = if (options.dwarf_lines) module.metadata.items else null,
         .noexecstack = options.noexecstack,
+        .stack_guards = options.stack_guards,
         .require_resolved_aliases = options.codegen_reachable or assembly_aliases != null,
         .functions = lowering_functions,
         .attribute_groups = module.attribute_groups.items,

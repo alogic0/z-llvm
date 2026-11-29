@@ -1796,6 +1796,8 @@ pub fn printFunction(function: x86_64.MachineFunction, writer: anytype) !void {
                 \\
             ),
             .syscall => try writer.writeAll("\tsyscall\n"),
+            .stack_guard_save => |disp| try @import("../codegen/x86_64/stack_guard.zig").writeAssembly(writer, disp, false),
+            .stack_guard_check => |disp| try @import("../codegen/x86_64/stack_guard.zig").writeAssembly(writer, disp, true),
             .pause => try writer.writeAll("\tpause\n"),
             .ud2 => try writer.writeAll("\tud2\n"),
             .je => |label| try writer.print("\tje .L{s}_{s}\n", .{ function.name, label }),

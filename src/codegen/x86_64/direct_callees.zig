@@ -36,6 +36,7 @@ pub const Queue = struct {
         for (instructions) |instruction| {
             const name = switch (instruction) {
                 .direct_call => |call| call.symbol,
+                .stack_guard_check => @import("stack_guard.zig").failure_symbol,
                 .noreturn_direct_call, .direct_jump => |name| name,
                 else => continue,
             };

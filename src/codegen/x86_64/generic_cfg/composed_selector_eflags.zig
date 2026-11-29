@@ -124,6 +124,8 @@ pub fn instructionEffect(instruction: Instruction) Effect {
         else => {},
     }
     return switch (instruction) {
+        .stack_guard_save => .preserve,
+        .stack_guard_check => .clobber,
         .i80_rax_rdx_st0 => .clobber,
         .x87_st0_i80_rax_rdx => .preserve,
         .x87_binary_pop, .x87_sqrt_st0 => .preserve,

@@ -33,6 +33,7 @@ const usage =
     \\--gnu-assembly with --emit=obj --codegen-reachable writes GNU assembler source for the combined native object and file-scope assembly.
     \\Explicit --passes/--pipeline run before IR, object, assembly and owner output. Object emission defaults to no optimization. Codegen traces and timing go to stderr.
     \\Structured adapter envelopes carry explicit passes for execution when their typed module is built; --emit=ir preserves this deferred recipe.
+    \\--stack-guards enables x86-64 Linux TLS guards for sspreq functions during generic object emission.
     \\--profile=PATH writes exclusive phase timings and counters as JSON, independently of pass timing.
     \\--profile-events=PATH flushes function, phase and legalizer progress as JSONL, including incomplete runs.
     \\--selection-owner-output=PATH writes ownership from the same successful --emit=obj selection run.
@@ -60,6 +61,7 @@ pub fn main(init: std.process.Init) !void {
     var dwarf_lines = false;
     var noexecstack = false;
     var gnu_assembly = false;
+    var stack_guards = false;
     var pass_limit: ?usize = null;
     var input_limit: usize = default_input_limit;
     var emit: Emit = .ir;
@@ -91,6 +93,8 @@ pub fn main(init: std.process.Init) !void {
             codegen_reachable = true;
         } else if (std.mem.eql(u8, arg, "--gnu-assembly")) {
             gnu_assembly = true;
+        } else if (std.mem.eql(u8, arg, "--stack-guards")) {
+            stack_guards = true;
         } else if (std.mem.eql(u8, arg, "--noexecstack")) {
             noexecstack = true;
         } else if (std.mem.eql(u8, arg, "--dwarf-lines")) {
@@ -148,6 +152,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (owner_path != null and emit != .obj) return error.OwnerSidecarRequiresObject;
     if (gnu_assembly and (emit != .obj or !codegen_reachable)) return error.GnuAssemblyRequiresReachableObject;
+    if (stack_guards and (emit != .obj or !generic_cfg_selector)) return error.StackGuardsRequireGenericObjectEmission;
     if (noexecstack and emit != .obj) return error.StackNoteRequiresObjectEmission;
     if (dwarf_lines and (emit != .obj or !generic_cfg_selector)) return error.DwarfLinesRequireGenericObjectEmission;
     if (profile_path) |p| {
@@ -245,6 +250,7 @@ pub fn main(init: std.process.Init) !void {
                 .dwarf_lines = dwarf_lines,
                 .noexecstack = noexecstack,
                 .gnu_assembly = gnu_assembly,
+                .stack_guards = stack_guards,
                 .profile = profile,
                 .owner_output = owner_path,
             });
@@ -289,6 +295,7 @@ pub fn main(init: std.process.Init) !void {
                 .dwarf_lines = dwarf_lines,
                 .noexecstack = noexecstack,
                 .gnu_assembly = gnu_assembly,
+                .stack_guards = stack_guards,
                 .profile = profile,
                 .owner_output = owner_path,
             });
@@ -328,6 +335,7 @@ pub fn main(init: std.process.Init) !void {
                 .dwarf_lines = dwarf_lines,
                 .noexecstack = noexecstack,
                 .gnu_assembly = gnu_assembly,
+                .stack_guards = stack_guards,
                 .profile = profile,
                 .owner_output = owner_path,
             });
@@ -370,6 +378,7 @@ pub fn main(init: std.process.Init) !void {
             .dwarf_lines = dwarf_lines,
             .noexecstack = noexecstack,
             .gnu_assembly = gnu_assembly,
+            .stack_guards = stack_guards,
             .profile = profile,
             .owner_output = owner_path,
         });
