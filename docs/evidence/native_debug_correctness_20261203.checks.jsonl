@@ -1,0 +1,23 @@
+{"check":"clean-wide","passed":false,"expected":"flag=1 high=0000000000000000 low=0000000000000004\n","observed":"flag=0 high=0000000000000000 low=0000000000000004\n"}
+{"check":"clean-small","passed":true,"expected":"flag=0 high=0000000000000000 low=0000000000000046\n","observed":"flag=0 high=0000000000000000 low=0000000000000046\n"}
+{"check":"r0-wide","passed":false,"expected":"flag=1 high=0000000000000000 low=0000000000000004\n","observed":"flag=0 high=0000000000000000 low=0000000000000004\n"}
+{"check":"r0-small","passed":true,"expected":"flag=0 high=0000000000000000 low=0000000000000046\n","observed":"flag=0 high=0000000000000000 low=0000000000000046\n"}
+{"check":"r1-wide","passed":false,"expected":"times10 revision=1\nflag=1 high=0000000000000000 low=0000000000000004\n","observed":"times10 revision=1\nflag=0 high=0000000000000000 low=0000000000000004\n"}
+{"check":"r1-small","passed":true,"expected":"times10 revision=1\nflag=0 high=0000000000000000 low=0000000000000046\n","observed":"times10 revision=1\nflag=0 high=0000000000000000 low=0000000000000046\n"}
+{"check":"prior-value","passed":true,"expected":"value=41\n","observed":"value=41\n"}
+{"check":"prior-boundary","passed":true,"expected":"value=255\n","observed":"value=255\n"}
+{"check":"edited-value","passed":true,"expected":"value=42\n","observed":"value=42\n"}
+{"check":"edited-safety-trap","passed":true,"expected":"integer overflow, exit 134 and debugger-observed SIGABRT","observed":"134\n"}
+{"check":"application-backtrace","passed":true,"expected":"editedValue and the edited expression on main.zig:47","observed":"/home/oleg/prog/z_llvm/local-state/tmp/validations/zig-toolchain-improvements-20261203/batch-03-debug/watch-01/.workspaces/check/project/main.zig:47:18: 0x8ab900 in editedValue (main.zig)"}
+{"check":"edited-line-breakpoint","passed":false,"expected":"breakpoint hit in editedValue at line 47, updated source, normal exit and value=42","observed":""}
+{"check":"before-watch-gdb","passed":false,"expected":"editedValue at main.zig:44, continue to value=41 and normal exit","observed":"Dwarf Error: wrong version in compilation unit header (is 0, should be 2, 3, 4 or 5) [in module /home/oleg/prog/z_llvm/local-state/tmp/validations/zig-toolchain-improvements-20261203/batch-03-debug/debugger-02/.workspaces/check/local/o/871189f8a9fb217c6360450f59448667/wide-debug]"}
+{"check":"before-watch-lldb","passed":false,"expected":"editedValue at main.zig:44, continue to value=41 and normal exit","observed":"Breakpoint 1: no locations (pending)."}
+{"check":"edited-watch-gdb","passed":false,"expected":"editedValue at main.zig:47, continue to value=42 and normal exit","observed":"Dwarf Error: wrong version in compilation unit header (is 0, should be 2, 3, 4 or 5) [in module /home/oleg/prog/z_llvm/local-state/tmp/validations/zig-toolchain-improvements-20261203/batch-03-debug/debugger-02/.workspaces/check/local/o/871189f8a9fb217c6360450f59448667/wide-debug]"}
+{"check":"edited-watch-lldb","passed":false,"expected":"editedValue at main.zig:47, continue to value=42 and normal exit","observed":"Breakpoint 1: no locations (pending)."}
+{"check":"clean-elf2-gdb","passed":false,"expected":"editedValue at main.zig:47, continue to value=42 and normal exit","observed":"Dwarf Error: wrong version in compilation unit header (is 0, should be 2, 3, 4 or 5) [in module /home/oleg/prog/z_llvm/local-state/tmp/validations/zig-toolchain-improvements-20261203/batch-03-debug/debugger-02/.workspaces/check/elf2/out/wide-debug]"}
+{"check":"clean-elf2-lldb","passed":false,"expected":"editedValue at main.zig:47, continue to value=42 and normal exit","observed":"Breakpoint 1: no locations (pending)."}
+{"check":"clean-elf-gdb","passed":false,"expected":"editedValue at main.zig:47, continue to value=42 and normal exit","observed":"Breakpoint 1, main.main (init=...) at main.zig:51"}
+{"check":"clean-elf-lldb","passed":true,"expected":"editedValue at main.zig:47, continue to value=42 and normal exit","observed":"    frame #0: 0x000000000121e75c wide-debug`main.editedValue at main.zig:47:18"}
+{"check":"r0-compiler-child","passed":true,"expected":"same native incremental compiler PID","observed":"3826486"}
+{"check":"r1-compiler-child","passed":true,"expected":"same native incremental compiler PID","observed":"3826486"}
+{"check":"r2-compiler-child","passed":true,"expected":"same native incremental compiler PID","observed":"3826486"}
