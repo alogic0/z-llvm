@@ -7,6 +7,7 @@ object for `pointer_constants.ll`.
 
 | Measure | Workload and report date | Baseline | Measured result |
 | --- | --- | --- | --- |
+| Debug edit to program output | Upstream `cat`, G2.1 native x86-64, Dec 3, 2026 | Plain watch p95 **10.60 s** with the default `Elf` linker. | Incremental watch with `Elf2` reached **261 ms p95** and **246 ms median**. All 30 distinct edits produced the expected output. [Installed SDK measurements](evidence/native_debug_cat_20261203.md) |
 | Compiler time | Full Zig application optimizer, Nov 27, 2026 | G2-built ReleaseFast provider at `e3d436c6`, 48.66–48.69 min | Removing four redundant verifier walks saved **19.18–19.53 min** per invocation (**39.76%** pooled). All four optimized outputs matched byte for byte. [Optimizer measurements](evidence/optimizer_verification_20261127.md) |
 | Compiler time | Direct object emission for `pointer_constants.ll`, Nov 19, 2026 | First installed helper (G1), 19.1 s. Same helper source built with LLVM, 1.42 s. | The self-built helper (G2) took **209.2 s**. All three produced the same 240,912-byte object. [Timings and profile](evidence/llvm_free_self_rebuild_20261119.md#pointer-constants-emission-time) |
 | Generated-program runtime | Five fixed programs, Nov 17, 2026 | LLVM O3 for ReleaseFast and LLVM Oz for ReleaseSmall | Local programs took **1.39–5.55×** the LLVM O3 time and **1.40–5.57×** the LLVM Oz time. Memory fill had the largest ratio. [All five programs](evidence/generated_program_performance_20261117.md#runtime) |
