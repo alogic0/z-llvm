@@ -18,9 +18,24 @@ zig build test-tool-regex real-program-policy-tests verify-source-audit -Doptimi
 zig build check-docs
 ```
 
-Repeat the build and test commands with `-Doptimize=ReleaseSafe`. CI checks
-documentation once, in the Debug job. The isolated checks use the source
-checkout and the pinned compiler. [GitHub Actions](.github/workflows/ci.yml)
+Repeat the build and test commands with `-Doptimize=ReleaseSafe`. The
+[Debug CI job](.github/workflows/ci.yml) also checks documentation and runs
+the [independent executable checks](docs/differential_testing.md#independent-executable-checks).
+On Linux x86-64 with GCC and GNU binutils installed, run them all with
+`zig build test-internal -j2`. No host Clang installation is needed.
+
+For a Zig-only check, run the following targets with the pinned compiler.
+The scheduled Debug job also runs 32 seeds starting at `0x5eed1234`.
+
+```sh
+zig build test-internal-unit test-behavioral-internal test-generated-internal -j2
+zig build test-behavioral-internal -- --case nested_calls
+zig build test-generated-internal -- --seed 0x5eed1234 --count 1
+```
+
+Add `--audit` after the argument separator on the behavioral command to
+compare with Clang 22. The audit requires that compiler and fails if it is
+missing. Keep the existing integration checks for changes that require them.
 
 Successful ReleaseSafe push and manual jobs provide the standalone optimizer
 as `z_llvm-ReleaseSafe-x86_64-linux.tar.gz` for 14 days. Open the

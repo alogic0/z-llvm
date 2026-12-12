@@ -159,6 +159,25 @@ pub fn build(b: *std.Build) void {
     addToolStep(b, "byte-loops-diff", "Execute checked strncpy and scalar byte loops against LLVM", "tools/run_byte_loops_diff.zig");
     addToolStep(b, "memcpy-diff", "Execute retained checked memcpy and compositions against LLVM", "tools/run_memcpy_diff.zig");
     addToolStepWithArgs(b, "behavioral-diff", "Execute composed programs against an independent LLVM reference", "tools/run_behavioral_diff.zig");
+    const internal = b.step("test-internal", "Run the independent x86-64 behavioral, generated and native checks");
+    const internal_units = b.step("test-internal-unit", "Check the independent models, interpreter and validation controls");
+    internal.dependOn(internal_units);
+    for ([_]struct { name: []const u8, source: []const u8, description: []const u8 }{
+        .{ .name = "test-behavioral-internal", .source = "tools/run_behavioral_internal.zig", .description = "Compare direct and optimized objects with independent models (--case ID, --audit for Clang 22)" },
+        .{ .name = "test-generated-internal", .source = "tools/internal_generated.zig", .description = "Generate, execute and reduce deterministic integer programs (--seed N --count N)" },
+        .{ .name = "test-native-internal", .source = "tools/internal_native.zig", .description = "Run independent memory and SysV ABI checks with native Zig and GCC (--case ID, --mode MODE)" },
+    }) |suite| {
+        const tests = b.addSystemCommand(&.{ b.graph.zig_exe, "test", suite.source });
+        internal_units.dependOn(&tests.step);
+        const run_suite = b.addSystemCommand(&.{"env"});
+        if (b.graph.environ_map.get("ZLLVM_EXE") == null) {
+            run_suite.addFileArg2(exe.getEmittedBin(), .{ .prefix = "ZLLVM_EXE=", .make_absolute = true });
+        }
+        run_suite.addArgs(&.{ b.graph.zig_exe, "run", suite.source, "--" });
+        run_suite.addPassthruArgs();
+        b.step(suite.name, suite.description).dependOn(&run_suite.step);
+        internal.dependOn(&run_suite.step);
+    }
     const real_program_run = b.addSystemCommand(&.{ b.graph.zig_exe, "run", "tools/run_real_program.zig", "--" });
     real_program_run.step.dependOn(b.getInstallStep());
     real_program_run.addPassthruArgs();

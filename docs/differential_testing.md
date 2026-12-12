@@ -25,6 +25,69 @@ fresh/cached infrastructure pair remains separate evidence.
 | `zig build real-program -- --output-root=local-state/validations/<new-run>` | An unchanged, hash-pinned upstream Zig program through local preopt optimization and object emission in three release modes. | The pinned Zig LLVM route, exact stdout, stderr and exit status. IR construction, the system linker/CRT and libc remain external dependencies. A failed stage earns no execution credit. |
 | `zig build upstream-c-program -- --output-root=local-state/validations/<new-run>` | Zig's unchanged C compiler fixture, local memory/release pipelines, local objects, two argument cases per mode. Separate pointer/length memory canaries use direct and release routes. | LLVM 22 compiles the identical inputs; exact stdout/stderr/status, integer-call/heap checks and pointer/length field/guard checks. C sanitizers are disabled; this does not establish Zig startup support. |
 
+## Independent executable checks
+
+Use `zig build test-internal -j2` on Linux x86-64. The controller checks
+answers outside the program under test. Unit tests, generated tests and
+behavioral checks run with Zig 0.17.0 and `env` on PATH. The native suite
+also needs GCC, GNU binutils, development headers and libc for C and assembly
+drivers. It rejects a GCC alias that identifies itself as Clang.
+
+| Command | What a passing run establishes |
+| --- | --- |
+| `zig build test-internal-unit` | Boundary answers, exhaustive four-bit arithmetic, invalid SSA and memory, resource limits, replay, transcript and reduction checks. |
+| `zig build test-behavioral-internal` | All eight cases agree with independent models and the [bounded interpreter](ir/README.md#independent-integer-interpreter) before and after `release-o3`. Direct and optimized objects each run 6,528 original inputs and six extra witnesses across three harness modes. |
+| `zig build test-generated-internal` | Eight seeded programs and two historical rejections each execute 48 input pairs per route. Five more direct calls check the captured Zig alias. The C inventory and injected scalable vector must fail at their recorded stages. |
+| `zig build test-native-internal` | Memory, checked calls, variadic arguments, narrow and wide values, checked multiplication, stack alignment, ELF definitions and call relocations pass their own drivers and fault controls. |
+
+Reproduce a case with `-- --case nested_calls`, or a generated program with
+`-- --seed 0x5eed1234 --count 1`. The seed increments modulo 2³². The low
+three bits choose a program family. The seed also controls constants, neutral
+instruction pairs and register pressure. Every generated row records the
+input count, pipeline names, ownership, stack slots saved across a
+call, process status and a digest of the ordered results. The signed-comparison
+control must shrink while retaining the first differing input, failure stage
+and both values. The reducer removes neutral pairs in generated programs.
+Historical fixtures are kept intact.
+
+The optional `zig build test-behavioral-internal -- --audit` builds Clang 22
+references and runs the original harness on them and on the same faulty
+objects. The original input domain misses the dropped nested result in all
+three modes. The internal checks require the specific wrong result at each
+named witness, successful process termination, empty stderr and every expected
+row in order. Each program must emit exactly the expected function identities
+with composed ownership. The audit fails if Clang 22 is unavailable.
+
+Use `-- --case memcpy --mode ReleaseSafe` on the native target to narrow a
+memory check. Memory cases run direct and `release-o3` objects in each selected
+harness mode. ABI cases run direct and accepted per-mode pipelines with GCC
+drivers. The variadic check uses its fixed pass list once. Three additional
+native cases run only when explicitly selected.
+
+- `upstream_programs` requires `ZIG_SOURCE_DIR` and `ZIG_EMITTER` matching
+  the [reference identity](../test/abi_diff/reference_identity.env). It checks
+  the hello, quiet and show outcomes in three modes. The pinned stage4 Zig
+  still uses libLLVM and its bundled C frontend. The manifests supply the
+  expected output and exit status.
+- `aro_calendar` uses `ZLLVM_C_SDK` pointing to the extracted
+  [C SDK preview 2](install_toolchain.md#local-c-development-sdk).
+  It verifies the frontend and musl source digests. Aro emits IR for
+  `__month_to_secs.c` at `-O0`, `-O3` and `-Os`. The current provider emits
+  the direct, `release-o3` and `release-oz` objects. Native Zig callers check
+  all 12 months in leap and ordinary years, with expected seconds calculated
+  from month lengths in the controller.
+- `zig_debug_i128` runs the [wide multiplication regression](evidence/native_debug_correctness_20261203.md)
+  with stock Zig's native Debug backend. Its status is independent of
+  `z_llvm`. A wrong overflow flag fails even when the low bits agree.
+
+For persistent evidence use the [managed launcher](development_storage.md)
+with `--command`. It records the log and result under `ZLLVM_RUN_ROOT`.
+On failure the runner also prints the directory containing the candidate IR
+and scratch products. Diagnose it before releasing the workspace. Standalone
+runs use unique directories under `tmp/` and remove them only on success.
+The [implementation plan](plans/2026-12-12-independent-compiler-validation.md)
+tracks remaining external comparisons and the qualification boundary.
+
 ## Current generated inputs
 
 The scalar generator still covers `add x, 0`, `sub x, 0`, `mul x, 1`,

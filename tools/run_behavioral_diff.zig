@@ -1,7 +1,6 @@
 const std = @import("std");
 const common = @import("tool_common.zig");
-const cases = [_][]const u8{ "arguments_branches", "loops_memory", "nested_calls", "register_pressure" };
-const modes = [_][]const u8{ "ReleaseFast", "ReleaseSafe", "ReleaseSmall" };
+const corpus = @import("behavioral_cases.zig");
 
 pub fn main(init: std.process.Init) !void {
     var args = try std.process.Args.Iterator.initAllocator(init.minimal.args, init.gpa);
@@ -22,7 +21,7 @@ fn runFiltered(init: std.process.Init, filter: ?[]const u8) !void {
     const io = init.io;
     const zllvm = try common.resolveZllvm(init);
     defer a.free(zllvm);
-    const temp = try common.TempDir.init(a, io, "behavioral_diff");
+    const temp = if (common.workspace_context == null) try @import("internal_workspace.zig").initTemp(init, "behavioral_diff") else try common.TempDir.init(a, io, "behavioral_diff");
     // Failures retain the exact small fixtures, objects, and process streams.
     var success = false;
     defer if (success) temp.deinit(a, io) else {
@@ -33,7 +32,7 @@ fn runFiltered(init: std.process.Init, filter: ?[]const u8) !void {
     var out = std.Io.File.stdout().writer(io, &buffer);
     var case_count: usize = 0;
     var function_count: usize = 0;
-    for (cases) |id| {
+    for (corpus.cases) |id| {
         if (filter) |wanted| if (!std.mem.eql(u8, id, wanted)) continue;
         const fixture = try std.fmt.allocPrint(a, "test/behavioral/{s}.ll", .{id});
         defer a.free(fixture);
@@ -43,27 +42,13 @@ fn runFiltered(init: std.process.Init, filter: ?[]const u8) !void {
     // Generated interactions cover wrapping integer arithmetic, signed division,
     // narrow truncation/extension, and signed/unsigned right shifts together.
     // Every generated case is a one-function stable reproducer keyed by its seed.
-    for ([_]u32{ 1, 7, 0x5eed1234, 0xdeadbeef }) |seed| {
+    for (corpus.seeds) |seed| {
         const id = try std.fmt.allocPrint(a, "generated_{x}", .{seed});
         defer a.free(id);
         if (filter) |wanted| if (!std.mem.eql(u8, id, wanted)) continue;
         const fixture = try common.allocTempFile(a, temp, id, ".ll");
         defer a.free(fixture);
-        const source = try std.fmt.allocPrint(a,
-            \\define i32 @probe(i32 %x, i32 %y) {{
-            \\entry:
-            \\  %a = add i32 %x, {d}
-            \\  %b = xor i32 %a, %y
-            \\  %q = sdiv i32 %b, {d}
-            \\  %s = ashr i32 %q, 2
-            \\  %n = trunc i32 %s to i16
-            \\  %wide = zext i16 %n to i32
-            \\  %u = lshr i32 %b, 3
-            \\  %t = add i32 %wide, %y
-            \\  %r = xor i32 %t, %u
-            \\  ret i32 %r
-            \\}}
-        , .{ @as(i32, @bitCast(seed)), @as(u32, 1) << @as(u5, @intCast(2 + seed % 5)) });
+        const source = try corpus.generated(a, seed);
         defer a.free(source);
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = fixture, .data = source });
         function_count += try compare(init, zllvm, temp, id, fixture, &out.interface);
@@ -85,10 +70,10 @@ fn compare(init: std.process.Init, zllvm: []const u8, temp: common.TempDir, id: 
     const source_hash = std.fmt.bytesToHex(digest, .lower);
     const object = try common.allocTempFile(a, temp, id, ".o");
     defer a.free(object);
-    try runToFile(a, io, temp, &.{ zllvm, "--target=x86_64-unknown-linux-gnu", "--generic-cfg-selector", "--emit=obj", fixture }, "z_llvm behavioral object", object);
+    try runToFile(a, io, temp, &corpus.emitArgs(zllvm, "--emit=obj", fixture), "z_llvm behavioral object", object);
     const owners = try common.allocTempFile(a, temp, id, ".owners");
     defer a.free(owners);
-    try runToFile(a, io, temp, &.{ zllvm, "--target=x86_64-unknown-linux-gnu", "--generic-cfg-selector", "--emit=selection-owner-manifest", fixture }, "behavioral selection owners", owners);
+    try runToFile(a, io, temp, &corpus.emitArgs(zllvm, "--emit=selection-owner-manifest", fixture), "behavioral selection owners", owners);
     const ownership = try std.Io.Dir.cwd().readFileAlloc(io, owners, a, .limited(1024 * 1024));
     defer a.free(ownership);
     var lines = std.mem.splitScalar(u8, ownership, '\n');
@@ -98,17 +83,17 @@ fn compare(init: std.process.Init, zllvm: []const u8, temp: common.TempDir, id: 
         if (line.len == 0) continue;
         const tab = std.mem.indexOfScalar(u8, line, '\t') orelse return error.InvalidOwnership;
         const owner = line[tab + 1 ..];
-        if (!std.mem.eql(u8, owner, "composed_block") and !std.mem.eql(u8, owner, "composed_cfg")) return error.BehavioralFallback;
+        if (!corpus.isComposed(owner)) return error.BehavioralFallback;
         try out.print("behavioral-owner case={s} function={s} owner={s}\n", .{ id, line[0..tab], owner });
         function_count += 1;
     }
     if (function_count == 0) return error.MissingOwnership;
-    for (modes) |mode| {
+    for (corpus.modes) |mode| {
         const stem = try std.fmt.allocPrint(a, "{s}-{s}", .{ id, mode });
         defer a.free(stem);
         const reference_obj = try common.allocTempFile(a, temp, stem, ".reference.o");
         defer a.free(reference_obj);
-        const opt = if (std.mem.eql(u8, mode, "ReleaseSmall")) "-Oz" else if (std.mem.eql(u8, mode, "ReleaseFast")) "-O3" else "-O2";
+        const opt = corpus.clangOpt(mode);
         const compiled = try runChecked(a, io, temp, &.{ "clang-22", "-Wno-override-module", opt, "-c", fixture, "-o", reference_obj }, "LLVM behavioral reference");
         defer common.freeRunResult(a, compiled);
         const reference = try common.allocTempFile(a, temp, stem, ".reference");

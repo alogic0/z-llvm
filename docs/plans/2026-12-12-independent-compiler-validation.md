@@ -3,6 +3,55 @@
 Proposed December 12, 2026, against `662bda84` for baseline `x86_64-linux-gnu`.
 The [validation tiers](../validation_tiers.md) and existing acceptance counts stay in force.
 
+## Implementation status
+
+The [independent checks](../differential_testing.md#independent-executable-checks)
+are available with `zig build test-internal -j2`. The daily path needs no
+host Clang. The [Debug CI job](../../.github/workflows/ci.yml) runs the
+integer checks with only Zig and `env` on PATH, then restores the host tools
+for the GCC-backed ABI checks. The weekly job extends the seed range.
+The existing differential gates still decide integration acceptance.
+
+### Comparison on December 12
+
+The isolated run used the local Debian trixie-slim image with networking
+disabled, read-only sources, Zig 0.17.0 and fresh caches. It built a stripped
+Debug provider with SHA-256 prefix `7e351b6c681b`. The binary had no dynamic
+section. The container had no Clang, GCC, LLVM inspection tools or prebuilt
+provider. An explicit audit failed with the required missing-Clang diagnostic.
+
+| Evidence from batch-01 | Result |
+| --- | --- |
+| Isolated behavioral suite | All ten functions in eight programs, 6,528 original observations plus six witnesses on each route. The suite took 11.131 s. A warm nested-only run took 1.679 s. |
+| Same candidate objects, Clang audit on the host | All 6,528 original answers matched. The original harness caught 21 of 24 mutations. The two new inputs caught the three nested-call misses. The internal path also caught both optimized-IR mutations. The audited suite took 15.807 s. |
+| Deterministic discovery | Eight generated programs and both historical rejections passed 480 checks per route. Five direct calls also passed on the original captured Zig object. The signed comparison control reduced from 539 to 349 bytes with the same input and wrong value. The broader sweep starts at `0x5eed1234` and covers 32 consecutive seeds. |
+| Support inventory | The controlled scalable vector fails at parsing. The pinned C capture has five functions. Lowering rejects PHIs in `limb_intrinsics_140`, `limb_intrinsics_200` and `limb_intrinsics_256`, and an allocation in `limb_intrinsics_495`. One remaining function emits in diagnostic mode. No C execution credit is assigned to this capture. |
+| Native drivers | The three isolated memory families checked 258,342 values and 36 expected traps. Including the host ABI drivers gives 337,212 observations across 35 runs, with 19 additional negative controls. Count these totals once. |
+| Pinned upstream programs | The existing local provider passed the unchanged Zig hello and C quiet/show cases in all three modes. All nine processes matched their manifests. These checks still require the patched emitter at `1c08b09d1` and GCC. |
+| Separate Aro route | The pinned preview 2 Aro frontend and the current provider passed all 72 month-to-seconds observations on unchanged musl source. Zig and `env` were the only tools on PATH. |
+| Existing tests | The 2,598 unit tests passed. The mandatory ABI differential matched 60 cases across the three harness modes with the matching sparse Zig source checkout and pinned stage4. |
+| Held-out toolchain challenge | Stock Zig native Debug produced low bits 4 and overflow flag 0 for the wide input. The expected flag is 1. The explicit challenge failed as designed and contributes no `z_llvm` observations. |
+
+These measurements describe the bounded pilot. They leave full gate
+qualification open. The available disk space was below the
+[20 GB admission threshold](../retention_headroom_policy.md#headroom)
+for a fresh and cached Tier 3 pair. No mandatory comparison has
+been retired. Full native registry parity, broader C and upstream Zig
+behavior and an independent two-generation self-rebuild remain open.
+
+### External consumers that still need coverage
+
+| Invocation or consumer | What stays in force |
+| --- | --- |
+| `behavioral-diff`, also called by `generated-scalar-diff` and the integrated executable runner | `clang-22` at `-O3`, `-O2` and `-Oz`, the original 272 inputs and an identical Zig driver on both sides. The scalar comparisons also use `opt-22` and optional `lli-22`. |
+| `memset-diff`, `memcpy-diff`, `byte-loops-diff` | The three original harnesses, direct and release objects, protected storage, bytes, return values and traps. Keep `opt-22` verification and `clang-22` reference binaries during migration. |
+| `optimizer-correctness`, `compilation-contract`, `compare-opt` | Optimizer fixtures still use Clang for original and transformed code, including floating point and serialization. The compilation contract uses a Clang `-O0` control. Exact optimizer output and verifier comparisons use `opt-22`. Five integer folds have [independent coverage](../ir/README.md#independent-integer-interpreter). |
+| `abi-differential`, `execution-breadth-controls`, FMA canary | The ten-function cohort requires patched stage4, `zig cc`, the host linker and LLVM 22 nm, objdump and readelf. Keep substitution, clobber, write, timeout, panic and signal controls. Compiler-core controls still compile deliberately wrong IR with Clang. The FMA driver still links with contraction disabled. |
+| `upstream-c-program`, `input-program`, `real-program` and the native registry | Preserve pinned sources and all named modes, byte streams, input sets and statuses. C and JSON-dump use Clang object references, the Zig route uses the stage4 LLVM reference, and the native registry still compares its full population. The optional `upstream_programs` check uses manifest answers for two programs with the historical frontends. |
+| Fixed baselines and whole-compiler diagnostics | Baselines resolve `clang-22` for `-O3` timing. The whole-compiler driver still needs the Clang `-O2` object and a host C linker. [Preopt workloads](../../tools/validation/preopt_program_workloads.zig) also invoke `/usr/lib/llvm-22/bin/clang` directly at `-O3` or `-Oz`. Restricting PATH alone cannot qualify those checks. |
+
+## Original rollout
+
 **Make the eight behavioral programs runnable without Clang first.** Give them
 independent expected answers, deliberately break the code they check, then
 expand the inputs until the suite detects each fault. This lets us improve
@@ -231,3 +280,19 @@ Keep failed work through diagnosis and record its disposition. Release successfu
 work after its last consumer, collect at each boundary and retry deferred
 collection when idle. Record the collection receipt and reasons for remaining
 roots. No new replay pins are planned. Existing baselines and holds keep their terms.
+
+Implementation uses `batch-01` under the same suite. The inventory stage
+records current rejections and optimized inputs for the test authors. Focused
+development uses private compiler caches and disposable harnesses shared by
+each suite's compile, test, diagnosis and replay steps. Qualification uses
+fresh builds, independent executions, fault injections and reference comparisons.
+Each stage keeps its commands, results and diagnostics, releases its temporary
+products after the last comparison and records the collector outcome. Existing
+installed compilers remain inputs. The temporary sparse checkout supplies the
+pinned upstream sources for ABI, Zig and C execution. The Aro comparison
+uses a temporary extraction of the previously accepted C SDK preview 2.
+Its frontend and calendar source are inputs to the three temporary builds.
+The clean container
+uses an already available local image, a read-only Zig distribution and
+read-only project inputs. No new retained binary or cross-stage
+dependency is planned.

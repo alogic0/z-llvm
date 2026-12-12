@@ -1,6 +1,12 @@
 # Behavioral differential suite
 
-Run `zig build behavioral-diff` with Zig 0.16.0 and clang-22, or select a single
+Run `zig build test-behavioral-internal` with Zig 0.17.0 on Linux x86-64.
+The [independent checks](../../docs/differential_testing.md#independent-executable-checks)
+add `(0, 16)` and `(0, -17)` only to `nested_calls`. These make the second
+quotient observable. Use `-- --case nested_calls --audit` to compare the
+original 272 inputs with Clang 22 and replay the dropped-result fault.
+
+Run `zig build behavioral-diff` with Zig 0.17.0 and clang-22, or select a single
 case with `-- --case generated_1`. The integrated-executable gate and generated
 scalar checks invoke the same suite. Existing canaries remain in place.
 
@@ -27,10 +33,11 @@ from 0 to 15. There is no division by zero, signed division overflow, uninitiali
 load, or unbounded iteration. Full process termination, stderr and stdout are
 compared; missing tools and failed processes fail the suite.
 
-`rejections/` preserves two small unsupported compositions discovered during
-implementation. `sext16.ll` rejects with `composed-block-sext-width`;
-`live_narrow_alias.ll` rejects with `stage2-cast-value`. They are development
-reproducers, not additional passing programs. The positive generated suite uses
+`rejections/` preserves two historical failures. `sext16.ll` originally hit
+`composed-block-sext-width` and `live_narrow_alias.ll` hit `stage2-cast-value`.
+`zig build test-generated-internal` now requires each original file to pass
+48 input pairs through both direct and optimized code generation. They remain
+outside the eight-program comparison. The positive generated suite uses
 an arithmetic shift before truncation and does not retain the narrow alias's
 source across zero extension. Unit regressions separately reject non-power-of-two,
 negative, zero, i64 and variable signed divisors near the new lowering boundary.

@@ -4,6 +4,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '27 4 * * 1'
 
 permissions:
   contents: read
@@ -20,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        optimize: [Debug, ReleaseSafe]
+        optimize: ${{ fromJSON(github.event_name == 'schedule' && '["Debug"]' || '["Debug","ReleaseSafe"]') }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,6 +67,23 @@ jobs:
         if: matrix.optimize == 'Debug'
         run: zig build check-docs
 
+      - name: Check integer programs without a reference compiler on PATH
+        if: matrix.optimize == 'Debug'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/internal-bin"
+          ln -s /usr/bin/env "$RUNNER_TEMP/internal-bin/env"
+          export PATH="$RUNNER_TEMP/zig:$RUNNER_TEMP/internal-bin"
+          zig build test-internal-unit test-behavioral-internal test-generated-internal -j2 --summary all
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            zig build test-generated-internal -j2 -- --seed 0x5eed1234 --count 32
+          fi
+
+      - name: Check memory and SysV ABI drivers with native Zig and GCC
+        if: matrix.optimize == 'Debug'
+        run: zig build test-native-internal -j2 --summary all
+
       - name: Package the standalone optimizer
         if: matrix.optimize == 'ReleaseSafe' && github.event_name != 'pull_request'
         run: tar -C zig-out -czf "$RUNNER_TEMP/z_llvm-ReleaseSafe-x86_64-linux.tar.gz" bin/z_llvm
@@ -79,6 +98,7 @@ jobs:
           retention-days: 14
 
   released-sdk:
+    if: github.event_name != 'schedule'
     name: Install and smoke-test the public G2.1 SDK
     runs-on: ubuntu-24.04
     timeout-minutes: 15

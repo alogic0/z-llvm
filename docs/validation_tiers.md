@@ -33,6 +33,13 @@ contract.
 
 ## Tier 1 — inner loop (seconds to a few minutes)
 
+On x86-64 Linux, `zig build test-internal` supplies focused executable
+evidence without a host Clang installation. The
+[individual targets](differential_testing.md#independent-executable-checks)
+separate Zig-only checks from GCC-backed ABI drivers. This additional evidence
+leaves the change-impact table, mandatory ABI differential and all 17 serial
+gates unchanged.
+
 Run after each small implementation change:
 
 - the relevant unit-test file or test filter;
