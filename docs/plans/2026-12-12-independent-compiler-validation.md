@@ -1,0 +1,233 @@
+# Finding compiler bugs without Clang 22
+
+Proposed December 12, 2026, against `662bda84` for baseline `x86_64-linux-gnu`.
+The [validation tiers](../validation_tiers.md) and existing acceptance counts stay in force.
+
+**Make the eight behavioral programs runnable without Clang first.** Give them
+independent expected answers, deliberately break the code they check, then
+expand the inputs until the suite detects each fault. This lets us improve
+coverage immediately while keeping LLVM 22 available to audit the new checks.
+
+The [isolated CI checks](../../CONTRIBUTING.md) already work without a host
+LLVM installation. The next investment is executable testing. Spend the first
+two cycles on the behavioral suite and on finding new failures. Build a small
+IR interpreter once we know which cases need it. Switch each integration
+check only when its replacement demonstrates what it can detect.
+
+## What to deliver first
+
+Start with [nested calls](../../test/behavioral/nested_calls.ll). The result is
+`(trunc(x / 16) XOR y) + trunc(y / 16)`, with division toward zero and a
+wrapping 32-bit sum. The [harness](../../test/behavioral/harness.zig) restricts
+`y` to 0 through 15 to keep a different program's loop short. The second call
+therefore contributes zero on every input. Even a perfect reference compiler
+would miss a dropped result here.
+
+| Input | Correct result | Result if the second term is lost | What the case checks |
+| --- | ---: | ---: | --- |
+| `x = 0, y = 15` | 15 | 15 | Existing upper boundary |
+| `x = 0, y = 16` | 17 | 16 | First positive nonzero quotient |
+| `x = 0, y = -17` | -18 | -17 | Negative quotient with a remainder |
+
+To reproduce the gap, change `%sum = add i32 %a, %b` to
+`%sum = add i32 %a, 0` in a temporary copy. Keep both calls. Compare the
+original and altered objects through the same harness, then add the two new
+inputs **only to the nested-call case**. Keep the loop bound and the original
+input order intact. Count new observations separately.
+
+**Pilot result.** With the existing local provider (`7ae3dd4b…` SHA-256) and
+a native Zig 0.17.0 Debug harness, the original and altered programs agreed on
+all 272 existing inputs. Both extra inputs exposed the change exactly as
+shown above. This demonstrates a gap in test inputs. The fault was deliberately
+introduced in the fixture. The run covers one harness configuration and earns
+no release-mode credit. See `batch-00/example-02/probe.log` under the evidence
+root below. An earlier capture overwrote part of the first line and was discarded
+from the comparison.
+
+## 1. Give the behavioral suite independent expected values
+
+Add `zig build test-behavioral-internal` to [`build.zig`](../../build.zig)
+using Zig 0.17.0. Keep the current
+[`behavioral-diff`](../../tools/run_behavioral_diff.zig) entry point and its
+callers in the generated scalar and integrated executable suites unchanged.
+Start with `--case nested_calls`. Once the new check detects the dropped
+result, expand to the remaining seven cases.
+
+1. **Separate execution from the source of expected values.** Share fixture
+   selection, input order, object emission, ownership checks and process
+   capture. Preserve `--case` for reproducing a single failure. The internal
+   path must work without looking up Clang or reading a previous Clang run.
+2. **Write small Zig models for the four fixed programs and four generated
+   seeds.** Compute each expected value in the test runner, outside the
+   executable under test. Use explicit bit widths, wrapping operations and
+   signed division toward zero. Check the models against hand-worked boundary
+   cases. Keep production folding, lowering and encoding helpers out of them.
+3. **Test the checker with deliberate faults.** Change only the candidate
+   in temporary copies. Drop the second call's contribution, replace division
+   by eight with an arithmetic shift on `-9`, lose a loop store, omit a live
+   operand and corrupt the upper bits of a zero-extended result. Give each
+   fault a named witness input. Require a successful build and a specific
+   wrong value on that input. A crash, timeout or unrelated compilation error
+   fails the control.
+4. **Prove both paths cover the original cases.** Compare ordered results
+   for each input, exit status, stderr, function identities and selection
+   owners. Check that removing or duplicating a row fails. On disagreement
+   save the input, both answers, IR, pipeline and tool identities for diagnosis.
+
+**Exit test.** Preserve all 8 programs × 3 harness modes × 272 inputs =
+6,528 original observations, with zero fallback functions. Detect every named
+fault and report the extra witnesses separately. Measure elapsed time for a
+single case and the suite. Add the internal target to isolated CI after it
+passes on a clean host. These modes build the harness around a direct object.
+Testing the local release optimizer requires a separate run.
+
+## 2. Find new bugs and missing support
+
+Build a deterministic generator and a reducer together. Grow the
+[existing generated tests](../../tools/run_generated_scalar_diff.zig) from
+fixed identities to short, typed programs. Start with integer widths near
+byte and word boundaries, signed comparisons, casts, carry and overflow.
+Then combine branches, simultaneous PHIs, nested calls, initialized stack
+memory and register pressure. Generate valid shifts, safe division, bounded
+loops and initialized reads. Initially generate combinations with simple
+known answers. For example, split an unsigned integer into two halves and
+reconstruct it across a call. Compare with the original bits. Vary which
+half survives in a register and which spills, and verify the emitted code
+actually exercises each intended case.
+
+Keep two lists of results for the same pinned corpus.
+
+| Question | What to record | What to do next |
+| --- | --- | --- |
+| Did accepted code produce the right answer? | Input, seed, mode, actual pass list, result bits, observable bytes, termination and owner. | Reduce the first mismatch and add a permanent executable regression. |
+| Where does support stop? | First failure at parsing, verification, optimization, lowering, object emission, linking or execution. Separate unsupported features, invalid input, insufficient model coverage and runner failures. | Group by operation, type and diagnostic. Rank by affected real functions and programs. |
+
+Replay the [retained rejections](../../test/behavioral/rejections/) on the
+current build before classifying them. Add a fixed sample of actual Zig and C
+inputs. Keep expected rejections visible. Fail on a newly lost accepted case,
+an unexpected fallback or an unaccounted input. Report the number of distinct
+programs executed separately from the number of values checked. Rank silent
+wrong answers ahead of explicit rejections. Keep test infrastructure failures
+separate from compiler defects. One [earlier i65 fixture](../evidence/runtime_integer_storage.md)
+needed a corrected store before it could test the compiler.
+
+**Exit test.** Replay a seed and obtain the same program and result. Reduce a
+deliberately failing multi-block case to a smaller, defined program that still
+fails for the same reason. Demonstrate that an injected unsupported operation
+appears at the right stage in the report. Use a fixed, quick set on each edit
+and a broader recorded seed range in scheduled runs. Promote discoveries into
+the fixed set.
+
+## 3. Check optimization independently of machine code
+
+Build a small interpreter in Zig once generated programs outgrow hand-written
+models. Start with the operations in the eight behavioral programs. Read a
+restricted typed representation with an independent decoder for the accepted
+textual subset. For generated cases, also evaluate the original typed program
+before printing IR. This gives a check on parsing and serialization. Keep the
+interpreter independent of the production parser, constant evaluator, optimizer
+and backend. Check its results against the models from step 1 and exhaustively
+enumerate small integer domains.
+
+For each supported input and pipeline, save four observations.
+
+| Observation | Comparison that narrows the failure |
+| --- | --- |
+| Interpret the original IR | Compare with the hand model or the generator's expected result. Resolve disagreements before blaming the compiler. |
+| Interpret the serialized optimized IR | Compare with the original result. Replay pass prefixes to find the first change. |
+| Execute the direct object | Compare with the original interpretation to test lowering and execution. |
+| Execute the optimized object | Compare with the optimized interpretation to catch code generation errors exposed by a transformation. |
+
+Run the [IR verifier](../ir/verifier.md) before and after optimization. Add
+rejection tests for malformed PHIs, non-dominating uses and mismatched operand
+types. Keep those results separate from execution. Model memory as bounded
+objects with initialized bytes. Include a step limit and explicit outcomes
+for unsupported semantics, invalid inputs and exhausted limits. Restrict
+equality checks to deterministic, defined cases. Leave poison, undef,
+atomics and floating-point exceptions outside the initial subset.
+If a required case leaves the subset, keep its
+existing reference and report the gap.
+
+**Exit test.** Catch a wrong signed comparison and a wrong PHI incoming value
+in optimized IR even when no native code runs. Catch an independently altered
+object result with both interpretations unchanged. Reuse the
+[optimizer regressions](../roadmap/optimizer_review_repairs.md) as the next
+inputs. Extend the interpreter only for recorded gaps that recur.
+
+## 4. Migrate the remaining checks by purpose
+
+Inventory each actual invocation, including absolute paths, nested build steps
+and negative controls. Record the fixture, mode, consumer, observable behavior
+and remaining tool dependencies. Start with rows that already calculate their
+own answers. Keep the existing [differential suites](../differential_testing.md)
+running during migration.
+
+| Order | Existing coverage | Investment and condition for switching |
+| --- | --- | --- |
+| 1 | [Native canaries](../../tools/validation/native_canaries.zig), memcpy, memset and byte loops | Run each local route against the driver's independently computed values. Preserve protected pages, exact bytes, return pointers, traps, clobber checks and all existing fault controls. Audit how the C driver is built. |
+| 2 | [Optimizer correctness](../../tools/run_optimizer_correctness.zig) and generated scalar tests | Replace Clang execution one supported fixture at a time using step 3. Keep structural expectations for required transformations. Track `opt-22` verification and exact output comparisons separately. |
+| 3 | [ABI differential](../../tools/run_abi_differential.zig), [object checks](../../tools/validation/object_contract.zig) and [negative controls](../../src/distribution_execution_breadth_gate.zig) | Extend the existing ELF reader. Use independent assembly callers and callees to check registers, stack alignment, returns and relocations. Require the intended rejection for corrupt objects and wrong symbols. Add instruction decoding only for specific uncovered checks. |
+| 4 | [C programs](../../tools/validation/upstream_c.zig), upstream Zig behavior and self-rebuild | Preserve pinned sources, named outcomes including skips, process streams and exit status. Qualify the [Aro C route](../evidence/direct_c_sdk_x86_64.md) separately from the historical emitter. Run both rebuilt generations on the same real workloads with independent expected outputs. |
+
+Defer a complete LLVM interpreter, general disassembler and broad floating-point
+model. Keep specialist comparisons such as the [FMA bitwise check](../../tools/codegen_canary_shared.zig)
+until an independent replacement handles their full contract. A reproducible
+self-build can still reproduce the same compiler error.
+
+## 5. Decide when Clang can become optional
+
+Distinguish three milestones. The first removes the host `clang-22` executable
+from daily checks. The second makes all required correctness decisions from
+project-owned expectations. The third verifies that the entire validation
+toolchain can run without LLVM or Clang. A stock Zig backend, `zig cc`, a host
+`cc` alias, LLVM inspection utilities or a pinned stage4 emitter may still
+carry those dependencies after the first milestone.
+
+For each suite, compare the old and proposed checks on the same source, target,
+fixtures, modes, seeds and deliberately faulty candidates. Publish the case
+identities, missing checks, faults caught by each side, unexpected passes,
+elapsed time and remaining tools. Investigate disagreements with a reduced case
+and an independently derived answer. A previously caught fault that escapes,
+a missing row or an unexplained disagreement blocks that switch.
+
+Use a separate set of historical failures to challenge the replacement after
+its models are written. Include [the signed wide-multiply case](../evidence/native_debug_correctness_20261203.md)
+as a Zig toolchain regression. Its low 128 bits were correct even though the
+overflow flag was wrong. Check both fields and keep the Zig native backend
+result separate from `z_llvm` coverage.
+
+Run the proposed path in an isolated environment containing only declared
+tools and fresh caches. Check actual subprocesses and linked dependencies,
+including absolute paths. Verify that the explicit external comparison still
+fails clearly when its tools are absent. Never report skipped comparisons as
+passes.
+
+Keep `zig build test` and all 17 `distribution-all` gates intact during the
+pilot. Follow the [change-impact rules](../validation_tiers.md#change-impact-routing)
+throughout. Gate infrastructure changes require the fresh and cached Tier 3
+comparison. Review the paired results before switching defaults. Update the
+validation policy, build targets, CI and contributor instructions together.
+Keep historical reference records separate. Retain opt-in LLVM comparisons
+for periodic audits and new feature families. If an audit finds a missed bug,
+restore the affected comparison until an internal regression catches it.
+
+## Evidence and storage
+
+Use `local-state/validations/independent-compiler-validation-20261212/<batch>/<stage>`.
+For this proposal, `batch-00` covers a small nested-call example and the
+documentation check in separate stages. The example uses the existing local
+provider, Zig 0.17.0 and temporary copies of the fixture. The comparison consumes
+both executables and their output. The documentation check consumes its own
+temporary checker and caches. Only the plan and its index entry are source changes.
+
+For implementation, give each attempt a fresh stage and record the producers,
+consumers and exceptions in its `retention.md` before running
+[`tools/run-validation`](../development_storage.md). Use `--command` for scripts.
+Keep commands, outcomes, timings, input and tool identities, coverage differences
+and minimized failures under `ZLLVM_RUN_ROOT`. Generate temporary sources,
+objects, harnesses, executables and private caches under `ZLLVM_TEMP_ROOT`.
+Use pipeline retention only across named consumers such as replay and reduction.
+Keep failed work through diagnosis and record its disposition. Release successful
+work after its last consumer, collect at each boundary and retry deferred
+collection when idle. Record the collection receipt and reasons for remaining
+roots. No new replay pins are planned. Existing baselines and holds keep their terms.
