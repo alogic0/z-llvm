@@ -17,7 +17,8 @@ after the first five functions, cancellation fixture and 256-seed timing run.
 [`unsigned_spelling_mul`](../../test/opt/inputs/optimizer_correctness.ll),
 the product of two all-ones values modulo 2⁶⁴ is 1. The
 [current interpreter check](../../tools/internal_ir.zig) truncates that result
-to 32 bits. Both 1 and `0x0000000100000001` pass that comparison. The
+to 32 bits. In the review probe, both pipelines passed all five checks
+with either 1 or `0x0000000100000001` in the folded IR. The
 [existing C harness](../../test/opt/optimizer_correctness_harness.c) checks
 all 64 bits.
 
@@ -55,6 +56,21 @@ interpreter independently of production parsing, folding and code generation.
 | 14 | Add `cse_sibling`, `cse_join`, `cse_loop`, `licm_counter` and `licm_load`. Model bounded objects, initialized bytes, aliases and indexed loads. | Reuse a stale load or drop the final store while preserving the return value. |
 | 17 | Add `sccp_loop_argument`, `global_indirect_write` and `global_local_name_collision`. Track global storage and the observer's arguments and call count. | Suppress a call, redirect a write or confuse local and global names. |
 
+The unchanged C harness passed both faulty programs in the review. It checks
+the observer's call count and sum, and `escaped_pointer` always points to
+its original cell. Run two extra checks on each IR version with the
+interpreter and a separate native caller. Inject each fault in a temporary
+copy and require the specific mismatch below.
+
+- For `sccp_loop_argument(n)`, require exactly `n` calls to `optimizer_observe`
+  with arguments `(i, 7)` in order for `i = 0` through `n - 1`. Swapping the
+  arguments at `n = 1` must report `(7, 0)` instead of `(0, 7)` even though
+  the result stays 7.
+- Set the original cell to 1, rebind `escaped_pointer` to a second cell
+  initialized to 42, call `global_indirect_write(-3)` and restore the pointer.
+  Check the return, original cell and second cell in that order. Expect
+  `(1, 1, -3)`. A direct store to `@escaped_cell` must expose `(-3, -3, 42)`.
+
 On a discrepancy, replay pass prefixes in order from the original module.
 Record the first changed observable and its preceding good result. If a named
 pipeline cannot be expanded faithfully, report the pipeline and leave the
@@ -62,11 +78,15 @@ individual pass unresolved. Test this diagnostic with an injected change
 between two known passes. Keep invalid inputs, unsupported IR and resource
 limits separate from wrong answers.
 
-**Exit check.** Require the 17 named functions on all three IR versions,
-including both branch choices and loop counts 1 through 4 where applicable.
-Verify returns, observable memory and calls. Reject missing or duplicate
-rows. Compare the same inputs against the existing harness and account for
-every disagreement. Report native execution separately from interpretation.
+**Exit check.** Require all 34 original invocations per IR version across
+17 functions. Ten functions run once, two run for both branch choices and
+five run for each `n` from 1 through 4, with `-3 * n` passed to
+`global_indirect_write`. Match all 102 interpreter rows by IR version,
+function and input. Reject missing, duplicate or unexpected rows.
+Verify returns, observable memory and ordered calls. Report the two extra
+checks and their fault controls separately from the 102 rows. Keep the
+unchanged C harness as an aggregate comparison on the original inputs.
+Report native execution separately and investigate every disagreement.
 
 ### 2. Check floating-point results independently
 
@@ -86,10 +106,23 @@ every disagreement. Report native execution separately from interpretation.
   the operation and flags permit them. Check NaN payloads only where specified.
   Include an input where a fused result differs from two rounded operations.
 
-**Exit check for cancellation.** Match nine functions and 5,120 observations
-per pipeline for `instcombine,dce` and the three accepted Zig release
-pipelines. Detect all four altered results for the intended reason. Track
-the later families separately and retain the existing FMA checks.
+**Exit check for cancellation.** For `instcombine,dce` and each of the three
+accepted Zig release pipelines, first require exit 0, empty stderr and the
+exact harness summary for nine functions and 5,120 observations. Rerun each
+executable once per fault (16 controls total). Each must exit 1 with empty
+stdout and exactly one newline-terminated stderr line matching the harness
+format `fastmath-cancellation kind=K input=0 fault=F actual=A expected=E`.
+
+| Fault F | Kind K | Altered observation at positive zero | Actual A | Expected E |
+| ---: | ---: | --- | --- | --- |
+| 1 | 0 | `fast_cancel64` return | `0000000000000001` | `0000000000000000` |
+| 2 | 5 | `strict_cancel64` return | `0000000000000001` | `0000000000000000` |
+| 3 | 4 | `fast_shared64` stored sum | `4270000000000001` | `4270000000000000` |
+| 4 | 8 | `fast_cancel32` return | `0000000000000001` | `0000000000000000` |
+
+Test that the checker rejects a matching fault number with the wrong kind,
+input, bits or extra output. Track later families separately and retain the
+existing FMA checks.
 
 ### 3. Find and reduce new failures
 
@@ -98,10 +131,14 @@ the later families separately and retain the existing FMA checks.
   a 256-seed run before scheduling larger jobs. Record elapsed time, disk
   use, distinct IR digests, operation families and failures by stage.
 - [ ] Target 2,048 seeds per night in eight disjoint runs of 256. Publish
-  the starting seed for each run. Rotate ranges deterministically and verify
-  coverage across wraparound. Respect the existing per-command limit and
-  measure whether each job fits the current 30-minute CI budget before
-  enabling the schedule. Split slow jobs into smaller ranges if needed.
+  each run's starting seed and count before launch. Rotate ranges
+  deterministically modulo 2³². Measure each job against the 30-minute CI
+  budget before scheduling. Split slow jobs while preserving the planned
+  seed set and the 256-seed limit per command.
+- [ ] Count only generated programs toward seed coverage. Report historical
+  fixtures, captured samples, fault controls and reduction replays separately.
+  Record each seed's start, then its outcome and any failing stage. After
+  an interruption, distinguish unfinished seeds from those never started.
 - [ ] Compare the generator's answer, interpretations before and after
   optimization, and both executable routes. Preserve the first differing
   input, stage, expected and actual results during reduction. Extend reduction
@@ -111,17 +148,29 @@ the later families separately and retain the existing FMA checks.
   by first failing stage and affected programs. Keep expected rejections,
   newly lost support, timeouts and harness failures distinct.
 
-**Exit check.** Account for every requested seed exactly once, report
-duplicate programs separately and reject a missing run. Reproduce the same
-failure on a smaller multi-block program. A reduction that changes the
-failure into a crash, invalid IR or a different mismatch must fail.
+**Coverage check.** Require one terminal outcome per requested seed in its
+assigned run. Reject missing, partial, interrupted or failed runs. Reject
+duplicate or unexpected seeds. Report repeated IR digests separately. Test
+a range that wraps through zero. Removing generated seed 0 must fail even
+with both historical fixtures present.
+
+**Reduction check.** Start with a failing multi-block program without neutral
+instruction pairs. For example, add two paths that feed the same value into
+a PHI before the existing signed-comparison fault. Require a smaller
+multi-block reproducer with fewer branches, PHIs or calls. Count these in
+both input modules before optimization. Verify that the reduced program is
+defined and reproduces the same first differing input, stage and values
+from empty caches. Reject invalid IR, crashes, timeouts and other mismatches.
 
 ## Integration and the Clang decision
 
-For each case record revision, target, tool identities, fixture or seed,
-input digest, mode, pipeline, stage, expected and actual observations,
-process outcome and replay command. Keep the independent run isolated.
-Run the existing external comparison separately on the same candidates.
+For each case record revision, target, tool identities, case origin,
+fixture or seed, function, input index, fault ID, mode, pipeline, stage,
+expected and actual observations, process outcome and replay command.
+Keep the independent run isolated. Run each existing external comparison
+separately on the same candidates. Match the input digest and, for optimized
+cases, the transformed IR digest before pairing results. Report observations
+that only one harness exposes.
 Review every missed fault and every unaccounted row before changing defaults.
 
 | When | Proposed use after qualification |
@@ -144,10 +193,18 @@ any dependencies on GCC, the patched Zig emitter or LLVM utilities to account fo
 ## Evidence and storage
 
 Use `local-state/validations/independent-optimizer-validation-20261212/<batch>/<stage>`.
-For this plan, `batch-00/docs-01` runs `zig build check-docs` and checks the
-documentation inventory's formatting. The checker consumes its private build
-and caches. Keep its command, result and log. Collect the workspace on
-success or after recording a failure's diagnosis. No retained binaries.
+The plan review uses these stages in `batch-00`.
+
+| Stage | Producers and consumers |
+| --- | --- |
+| `docs-01` | The original documentation check used its own build and caches. |
+| `integer-plan-review-01` | The interpreter checked the changed product in both pipelines. The C harness and a Zig caller ran the same clean and altered Clang objects for the call and store witnesses. |
+| `fp-review-01` | The GCC harness ran all four locally optimized objects without injected faults. |
+| `docs-02` | Check the revised plan with `zig build check-docs` and verify its fault table against the GCC harness on all four pipelines. The checker and test runs consume temporary Zig source, IR, objects, executables and private caches. |
+
+Keep commands, tool identities, logs, results and collection receipts. Collect
+each workspace on success or after recording a failure's diagnosis. No
+retained binaries or replay pins.
 
 For implementation, use separate [managed stages](../development_storage.md)
 for each owner, replay, audit and integration. Declare producers, consumers
