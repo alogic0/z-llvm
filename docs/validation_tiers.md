@@ -140,6 +140,12 @@ and `--fresh-export` on the first pass. To compare those focused logs, pass
 `--real-rows` before the two log paths in the comparison command above.
 [Pipeline release and collection](development_storage.md#close-the-cycle)
 
+Keep each serial log in its original run directory. The version 5 comparator
+recognizes a managed `evidence:` line pointing to
+`integrated/<case>/report.json` beside that log. It compares the case name
+across runs. A path to another run, a changed case, or a different report
+filename remains a difference. Both raw logs retain their absolute paths.
+
 ### Row-closure batching (amendment 2026-07-14, user-directed)
 
 Individual compiler_rt row closures are recorded as provisional

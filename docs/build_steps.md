@@ -25,7 +25,7 @@ is for. Use `zig build --help` to see the authoritative current list.
 | `zig build test-internal-unit` | Check the integer specifications, bounded interpreter, generator, transcript and ownership controls. |
 | `zig build test-behavioral-internal` | Execute the eight fixed and seeded programs with direct and optimized objects. Select `-- --case nested_calls` or add an explicit Clang 22 comparison with `-- --audit`. |
 | `zig build test-generated-internal` | Replay generated programs, historical cases and pinned IR. Accepts `-- --seed N --count N` for 1 through 256 seeds. |
-| `zig build test-native-internal` | Check the memory and ABI suites. Use `-- --case memcpy --mode ReleaseSafe` for one memory family. Explicit cases `upstream_programs`, `aro_calendar` and `zig_debug_i128` have separate dependencies and results. |
+| `zig build test-native-internal` | Check the memory and ABI suites. Use `-- --case memcpy --mode ReleaseSafe` for one memory family. Explicit cases `native_registry`, `upstream_programs`, `g2_cat`, `aro_calendar` and `zig_debug_i128` have [separate dependencies and results](differential_testing.md#independent-executable-checks). |
 | `zig build test` | Run the unit suite and the audited compiler-rt ABI differential gate. Requires the integration environment. |
 
 The historical selector-v3 membership audit replays from the checked

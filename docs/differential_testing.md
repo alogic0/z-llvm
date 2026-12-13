@@ -61,14 +61,33 @@ with composed ownership. The audit fails if Clang 22 is unavailable.
 Use `-- --case memcpy --mode ReleaseSafe` on the native target to narrow a
 memory check. Memory cases run direct and `release-o3` objects in each selected
 harness mode. ABI cases run direct and accepted per-mode pipelines with GCC
-drivers. The variadic check uses its fixed pass list once. Three additional
+drivers. The variadic check uses its fixed pass list once. Five additional
 native cases run only when explicitly selected.
 
+- `native_registry` compiles the C drivers with GCC and checks the direct
+  and optimized objects for all 237 [registered populations](../test/real_programs/native_canaries.json)
+  in each selected mode. For one population, use
+  `zig build test-native-internal -- --case native_registry --population large_frame --mode ReleaseSafe`.
+  Each object must have the registered function owners, link with its declared
+  dependencies and pass its driver with exact output. The storage and frame
+  cases also run guard probes. Some populations overlap the default checks.
+  Count them separately. The existing integration suite still checks Clang
+  references and additional module, symbol and fault controls.
 - `upstream_programs` requires `ZIG_SOURCE_DIR` and `ZIG_EMITTER` matching
-  the [reference identity](../test/abi_diff/reference_identity.env). It checks
-  the hello, quiet and show outcomes in three modes. The pinned stage4 Zig
-  still uses libLLVM and its bundled C frontend. The manifests supply the
-  expected output and exit status.
+  the [reference identity](../test/abi_diff/reference_identity.env). Each
+  mode runs six Zig programs, both C compiler cases and 46 JSMN JSON inputs.
+  The [manifests](../test/real_programs) supply both output streams and exit
+  status, including nine expected JSMN errors. The pinned stage4 uses libLLVM,
+  its bundled C frontend and compiler-rt. Linking also uses GCC.
+- `g2_cat` uses the [G2 or G2.1 driver](install_toolchain.md) in
+  `ZLLVM_G2_SDK`, the selected `ZLLVM_EXE` provider and the unchanged
+  `test/standalone/simple/cat/main.zig` under `ZIG_SOURCE_DIR` (default
+  `../ziglang`). It checks the source and driver digests and builds using
+  empty caches, the external object provider and Zig's native linker in
+  ReleaseFast. Six cases check exact bytes, empty diagnostics and exit
+  status, including binary stdin crossing a buffer boundary and reading stdin
+  again at EOF. Set `ZLLVM_EXE` separately for each rebuilt provider. This
+  case tests the supplied provider and leaves the driver unchanged.
 - `aro_calendar` uses `ZLLVM_C_SDK` pointing to the extracted
   [C SDK preview 2](install_toolchain.md#local-c-development-sdk).
   It verifies the frontend and musl source digests. Aro emits IR for

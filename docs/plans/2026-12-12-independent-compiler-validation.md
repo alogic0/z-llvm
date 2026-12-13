@@ -32,12 +32,83 @@ provider. An explicit audit failed with the required missing-Clang diagnostic.
 | Existing tests | The 2,598 unit tests passed. The mandatory ABI differential matched 60 cases across the three harness modes with the matching sparse Zig source checkout and pinned stage4. |
 | Held-out toolchain challenge | Stock Zig native Debug produced low bits 4 and overflow flag 0 for the wide input. The expected flag is 1. The explicit challenge failed as designed and contributes no `z_llvm` observations. |
 
-These measurements describe the bounded pilot. They leave full gate
-qualification open. The available disk space was below the
-[20 GB admission threshold](../retention_headroom_policy.md#headroom)
-for a fresh and cached Tier 3 pair. No mandatory comparison has
-been retired. Full native registry parity, broader C and upstream Zig
-behavior and an independent two-generation self-rebuild remain open.
+The first batch stopped below the [20 GB admission threshold](../retention_headroom_policy.md#headroom).
+The follow-up batch uses the same compiler sources and additional explicit
+test cases. No mandatory comparison has been retired.
+
+### Expanded execution checks
+
+The independent [native checks](../differential_testing.md#independent-executable-checks)
+are explicit cases under `test-native-internal`. The host-built ReleaseFast
+provider at `58a4b0b2` had SHA-256 prefix `67b758bfbc6e`. The follow-up
+results below are separate populations. Some overlap the default tests.
+
+| Evidence from batch-02 | Result |
+| --- | --- |
+| `registry-01` | All 237 named populations ran through direct and optimized objects in each of three modes. All 1,422 executions matched the drivers, covering 69,588 ownership rows and 120,865,908 observations. Twelve extra runs passed 36 guard checks. The runtime PATH contained GCC, the assembler and linker. No Clang object was required. |
+| `focused-01`, iteration 12 | Six pinned Zig programs and two C programs passed all 162 executions. Each mode includes 46 JSON inputs, nine with expected errors. The comparator rejected 552 altered results. The five startup-based Zig programs need reachable selection to include their callees. The historical frontend and linker dependencies remain. |
+| `focused-01`, iterations 11 and 15 | With the fixed G2 driver and host-built provider, unchanged upstream `cat` matched the six original byte streams, including the second stdin read at EOF. The isolated dry run also passed the behavioral and generated checks. |
+| `focused-01`, iterations 16–19 | All 2,598 compiler tests, 81 structural tests, 60 ABI comparisons and the default internal suite passed. The optional paths rejected a changed `cat` source, wrong mode, misplaced filter and unknown population. |
+
+These checks cover the registered driver workloads. The existing differential
+suite also tests environment-based module selection, weak aliases, invalid
+module inputs and reference substitutions. Retain those checks and periodic
+external comparisons. Agreement with a driver alone can miss a faulty expectation.
+
+### Tier 3 comparison
+
+The two serial runs used a clean checkout of `58a4b0b2`, the pinned stage4
+and LLVM 22. Both passed all 17 gates. The fresh run took 60 min 30 s with
+three real-row cache misses. The cached run took 52 min 37 s with three
+hits. The [version 5 comparator](../validation_tiers.md) matched all 1,676
+records in the original logs. It accepts each run's own managed report
+directory and preserves the case name. Checks with a stale path and a
+renamed case both failed as expected.
+
+A server restart interrupted the host launchers for the fresh run and first
+provider build. The original containers continued. Separate recovery records
+identify both containers and images, confirm exit zero and preserve the
+original canceled launcher receipts. Other work ran concurrently, so these
+times do not establish a performance difference.
+
+### Rebuilding the provider
+
+Keep the [G2.1 driver and libraries](../install_toolchain.md#build-from-the-pinned-sources)
+fixed. Start with the published provider from `b2fc2e87`. Build the provider
+from `58a4b0b2` three times, each time using the preceding executable.
+Use fresh local and global caches for every generation. The driver, source and
+provider paths inside the container stay fixed. The builds use the native
+linker and have no host Clang or LLVM tools. Process traces check both
+optimization and object emission for the application and compiler runtime.
+
+To repeat one generation, use absolute paths. Set `sdk` to the G2.1 SDK,
+`previous` to the incoming provider and `work` to an empty managed workspace.
+Build in the pinned backend checkout. Run the tests from the checkout
+containing the new cases, with `ZIG_SOURCE_DIR` at Zig revision `bd0e36fa`.
+
+```sh
+"$sdk/bin/zig" build install -j1 -Dtarget=x86_64-linux-gnu -Dcpu=baseline \
+  -Doptimize=ReleaseFast -Dstrip=true -Dzllvm-object-provider="$previous" \
+  --prefix "$work/prefix" --cache-dir "$work/local" --global-cache-dir "$work/global"
+```
+
+```sh
+export ZLLVM_EXE="$work/prefix/bin/z_llvm" ZLLVM_G2_SDK="$sdk"
+zig build test-native-internal -- --case g2_cat
+zig build test-behavioral-internal test-generated-internal -j2
+```
+
+Each rebuilt provider produced the same `cat` executable from empty caches
+(SHA-256 prefix `4eee27c95e5a`). All six I/O cases passed each time.
+The `programs-01` through `programs-03` records keep each provider's
+behavioral and generated results separate from the host-built results.
+
+The first two builds differed in seven compiler functions and two runtime
+routines with aliases. The second and third compiler objects matched byte
+for byte, including all 172,118 relocations. The installed executables had
+identical loadable segments. Their only differences were 252 bytes in the
+names of 28 local runtime symbols in `.strtab`. The full file hashes differ.
+This comparison covers the backend with a fixed Zig driver.
 
 ### External consumers that still need coverage
 
@@ -47,7 +118,7 @@ behavior and an independent two-generation self-rebuild remain open.
 | `memset-diff`, `memcpy-diff`, `byte-loops-diff` | The three original harnesses, direct and release objects, protected storage, bytes, return values and traps. Keep `opt-22` verification and `clang-22` reference binaries during migration. |
 | `optimizer-correctness`, `compilation-contract`, `compare-opt` | Optimizer fixtures still use Clang for original and transformed code, including floating point and serialization. The compilation contract uses a Clang `-O0` control. Exact optimizer output and verifier comparisons use `opt-22`. Five integer folds have [independent coverage](../ir/README.md#independent-integer-interpreter). |
 | `abi-differential`, `execution-breadth-controls`, FMA canary | The ten-function cohort requires patched stage4, `zig cc`, the host linker and LLVM 22 nm, objdump and readelf. Keep substitution, clobber, write, timeout, panic and signal controls. Compiler-core controls still compile deliberately wrong IR with Clang. The FMA driver still links with contraction disabled. |
-| `upstream-c-program`, `input-program`, `real-program` and the native registry | Preserve pinned sources and all named modes, byte streams, input sets and statuses. C and JSON-dump use Clang object references, the Zig route uses the stage4 LLVM reference, and the native registry still compares its full population. The optional `upstream_programs` check uses manifest answers for two programs with the historical frontends. |
+| `upstream-c-program`, `input-program`, `real-program` and the native registry | Preserve pinned sources and all named modes, byte streams, input sets and statuses. C and JSON-dump use Clang object references, the Zig route uses the stage4 LLVM reference, and the native registry still compares its full population. The optional `upstream_programs` check uses manifest answers for eight programs with the historical frontends. |
 | Fixed baselines and whole-compiler diagnostics | Baselines resolve `clang-22` for `-O3` timing. The whole-compiler driver still needs the Clang `-O2` object and a host C linker. [Preopt workloads](../../tools/validation/preopt_program_workloads.zig) also invoke `/usr/lib/llvm-22/bin/clang` directly at `-O3` or `-Oz`. Restricting PATH alone cannot qualify those checks. |
 
 ## Original rollout
@@ -296,3 +367,14 @@ The clean container
 uses an already available local image, a read-only Zig distribution and
 read-only project inputs. No new retained binary or cross-stage
 dependency is planned.
+
+In `batch-02`, retain the first serial workspace for the cached pass, the
+focused and registry consumers of the local provider and the log comparison.
+Use isolated source trees so the stage4 fixture matches its pinned Zig revision.
+Keep the G2.1 driver fixed and retain three successive provider builds
+through the execution checks and ELF comparisons. Preserve their build
+commands, process traces, program results, hashes and comparison records.
+The comparison tool tests, documentation checks and unit tests each use
+private scratch space. Release temporary compilers, objects and caches
+after their last consumer. Record the disposition of failed attempts and
+collection receipts in the batch directory.

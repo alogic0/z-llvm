@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const schema_version = 4;
+const schema_version = 5;
 const cohort_output = @import("run_distribution_real_rows_parallel/cohort_output.zig");
 
 const CanonicalLog = struct {
@@ -30,7 +30,8 @@ pub fn main(init: std.process.Init) !void {
     defer freeLog(allocator, actual);
 
     var stderr_buffer: [4096]u8 = undefined;
-    var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
+    // Keep the mismatched records ahead of Zig's error trace on redirection.
+    var stderr_writer = std.Io.File.stderr().writerStreaming(io, &stderr_buffer);
     if (expected.records.len != actual.records.len) {
         try stderr_writer.interface.print(
             "canonical record count differs: expected={} actual={}\n",
@@ -84,6 +85,9 @@ fn canonicalLog(
     }
     const normalized = if (serial_root) |root| try std.mem.replaceOwned(u8, allocator, contents, root, "tmp/serial_<run>") else try allocator.dupe(u8, contents);
     defer allocator.free(normalized);
+    const log_path = try std.Io.Dir.cwd().realPathFileAlloc(io, path, allocator);
+    defer allocator.free(log_path);
+    const run_dir = std.fs.path.dirname(log_path) orelse return error.MissingLogDirectory;
     var records: std.ArrayList([]u8) = .empty;
     errdefer {
         for (records.items) |record| allocator.free(record);
@@ -91,7 +95,11 @@ fn canonicalLog(
     }
     var lines = std.mem.splitScalar(u8, normalized, '\n');
     while (lines.next()) |line| {
-        const record = try canonicalRecord(allocator, line, repo_path) orelse continue;
+        const report = if (serial_root != null) managedReport(line, repo_path, run_dir) else null;
+        const record = if (report) |name|
+            try std.fmt.allocPrint(allocator, "evidence: <run>/integrated/{s}/report.json", .{name})
+        else
+            try canonicalRecord(allocator, line, repo_path) orelse continue;
         errdefer allocator.free(record);
         try records.append(allocator, record);
     }
@@ -101,6 +109,25 @@ fn canonicalLog(
         .records = owned_records,
         .gate_count = if (real_rows_only) 0 else try validateStructure(allocator, owned_records),
     };
+}
+
+/// A serial run's nested tools publish beside its log. Normalize only this
+/// run's report locations. A reference to the other run must remain visible.
+fn managedReport(line: []const u8, repo: []const u8, run_dir: []const u8) ?[]const u8 {
+    const prefix = "evidence: ";
+    const directory = "/integrated/";
+    const suffix = "/report.json";
+    if (!std.mem.startsWith(u8, line, prefix)) return null;
+    if (!std.mem.startsWith(u8, run_dir, repo) or
+        !std.mem.startsWith(u8, run_dir[repo.len..], "/local-state/validations/")) return null;
+    const path = line[prefix.len..];
+    if (!std.mem.startsWith(u8, path, run_dir)) return null;
+    const relative = path[run_dir.len..];
+    if (!std.mem.startsWith(u8, relative, directory) or !std.mem.endsWith(u8, relative, suffix) or
+        relative.len <= directory.len + suffix.len) return null;
+    const name = relative[directory.len .. relative.len - suffix.len];
+    for (name) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '-' and ch != '_') return null;
+    return name;
 }
 
 fn validateRealRowsRecords(contents: []const u8) !usize {
@@ -387,6 +414,23 @@ test "canonical records normalize repository and scratch run paths" {
         "summary output=<repo>/tmp/vector_gate_<run>/object.o local_fail=0",
         record,
     );
+}
+
+test "managed reports preserve their identity and must belong to this serial log" {
+    const run = "/repo/local-state/validations/suite/batch/fresh";
+    const prefix = "evidence: " ++ run;
+    const line = prefix ++ "/integrated/unchanged-hello_libc/report.json";
+    try std.testing.expectEqualStrings("unchanged-hello_libc", managedReport(line, "/repo", run).?);
+    try std.testing.expect(managedReport(line, "/repo", run ++ "-cached") == null);
+    try std.testing.expect(managedReport(line, "/other", run) == null);
+    for ([_][]const u8{
+        prefix ++ "-cached/integrated/hello/report.json",
+        prefix ++ "/integrated/../report.json",
+        prefix ++ "/integrated/sub/hello/report.json",
+        prefix ++ "/integrated/hello/other.json",
+        line ++ " local_fail=1",
+        "summary " ++ line,
+    }) |invalid| try std.testing.expect(managedReport(invalid, "/repo", run) == null);
 }
 
 test "canonical records reject unclassified volatility" {

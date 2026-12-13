@@ -3,6 +3,7 @@
 const std = @import("std");
 const common = @import("tool_common.zig");
 const workspace = @import("internal_workspace.zig");
+const inputs = @import("internal_upstream.zig");
 const u = @import("validation/common.zig");
 const canaries = @import("validation/native_canaries.zig");
 const program = @import("validation/program.zig");
@@ -14,18 +15,29 @@ const mem_root = "test/behavioral/";
 const zig_challenge = "zig_debug_i128";
 const upstream = "upstream_programs";
 const aro = "aro_calendar";
+const cat = "g2_cat";
+const registry_case = "native_registry";
+
+test {
+    _ = @import("internal_cat.zig");
+    _ = @import("internal_registry.zig");
+}
 
 pub fn main(init: std.process.Init) !void {
     var c = try u.Context.init(init);
     u.installSignals();
     // The bounds controls intentionally terminate with SIGILL.
     try std.posix.setrlimit(.CORE, .{ .cur = 0, .max = 0 });
-    const args = try u.Args.parse(c.a, (try init.minimal.args.toSlice(c.a))[1..], &.{ "case", "mode" }, &.{});
+    const args = try u.Args.parse(c.a, (try init.minimal.args.toSlice(c.a))[1..], &.{ "case", "mode", "population" }, &.{});
     if (args.get("mode")) |mode| if (!u.contains(&u.modes, mode)) return error.InvalidMode;
     const filter = args.get("case");
+    if (args.get("population") != null and !eq(filter orelse "", registry_case)) return error.PopulationRequiresRegistry;
     const zig_only = eq(filter orelse "", zig_challenge);
     if (zig_only and args.get("mode") != null) return error.FixedDebugMode;
-    if (filter) |name| if (!zig_only and !eq(name, upstream) and !eq(name, aro) and !u.contains(&abi_cases, name) and !u.contains(&memory_cases, name)) return error.UnknownNativeCase;
+    if (filter) |name| {
+        if (eq(name, cat) and !eq(args.get("mode") orelse "ReleaseFast", "ReleaseFast")) return error.FixedReleaseFastMode;
+        if (!u.contains(&.{ zig_challenge, upstream, aro, cat, registry_case }, name) and !u.contains(&abi_cases, name) and !u.contains(&memory_cases, name)) return error.UnknownNativeCase;
+    }
     const compiler = if (zig_only) "" else try common.resolveZllvm(init);
     defer if (!zig_only) init.gpa.free(compiler);
     const temp = try workspace.initTemp(init, "internal_native");
@@ -48,7 +60,7 @@ pub fn main(init: std.process.Init) !void {
         .selected_mode = args.get("mode"),
         .env = try c.cleanEnvironment(),
     };
-    suite.run(filter) catch |err| {
+    suite.run(filter, args.get("population")) catch |err| {
         std.debug.print("{s} (commands in {s})\n", .{ c.diagnostic orelse @errorName(err), evidence });
         return err;
     };
@@ -94,13 +106,14 @@ const Suite = struct {
     traps: usize = 0,
     faults: usize = 0,
 
-    fn run(self: *Suite, filter: ?S) !void {
+    fn run(self: *Suite, filter: ?S, population: ?S) !void {
         const c = self.c;
         try self.env.put("LC_ALL", "C");
         if (eq(filter orelse "", zig_challenge)) return self.zigDebug();
         try c.print("internal-native target=x86_64-linux-gnu zllvm_sha256={s}\n", .{try c.digest(self.compiler)});
+        if (eq(filter orelse "", cat)) return @import("internal_cat.zig").run(c, self.runner, self.scratch, self.compiler, &self.env);
         if (eq(filter orelse "", aro)) return self.calendar();
-        if (filter == null or u.contains(&abi_cases, filter.?) or eq(filter.?, upstream)) {
+        if (filter == null or u.contains(&abi_cases, filter.?) or eq(filter.?, upstream) or eq(filter.?, registry_case)) {
             // Do not accept a host cc alias pointing to Clang.
             const stem = try self.log("gcc", "macros");
             try self.runner.require(&.{ "gcc", "-dM", "-E", "-x", "c", "/dev/null" }, stem, &self.env);
@@ -108,6 +121,15 @@ const Suite = struct {
             if (std.mem.indexOf(u8, macros, "#define __GNUC__ ") == null or
                 std.mem.indexOf(u8, macros, "#define __clang__ ") != null) return error.ExpectedGcc;
             if (eq(filter orelse "", upstream)) return self.upstreamPrograms();
+            if (eq(filter orelse "", registry_case)) return @import("internal_registry.zig").run(
+                c,
+                self.runner.output,
+                self.scratch,
+                self.compiler,
+                &self.env,
+                self.selected_mode,
+                population,
+            );
             const registry = try canaries.load(c);
             for (abi_cases) |name| {
                 if (filter) |selected| if (!eq(selected, name)) continue;
@@ -167,51 +189,92 @@ const Suite = struct {
         const pin = u.trim(try c.read("docs/evidence/ziglang_pin.txt"));
         const contract = try program.identity(c);
         const digest = try c.digest(zig);
+        const provider = try c.digest(self.compiler);
         if (!eq(pin, contract.get("ABI_DIFF_SOURCE_REVISION") orelse "") or
             !eq(pin, u.trim(try c.capture(&.{ "git", "-C", source, "rev-parse", "HEAD" }))) or
-            !eq(digest, contract.get("ABI_DIFF_REFERENCE_SHA256") orelse "")) return error.WrongUpstreamToolchain;
-        try c.print("upstream-programs pin={s} stage4_sha256={s} frontends=libLLVM,zig-cc linker=gcc\n", .{ pin, digest });
-        const hello = try c.load(abi_root ++ "hello_libc.json");
-        const test_c = try c.load(abi_root ++ "c_compiler.json");
-        const zig_file = try self.sourcePath(source, hello);
-        const c_file = try self.sourcePath(source, test_c);
-        const cases = try u.json.array(try u.get(test_c, "cases"));
+            !eq(digest, contract.get("ABI_DIFF_REFERENCE_SHA256") orelse "") or
+            !eq(u.trim(try c.capture(&.{ zig, "version" })), contract.get("ABI_DIFF_REFERENCE_VERSION") orelse "")) return error.WrongUpstreamToolchain;
+        try c.print("upstream-programs pin={s} stage4_sha256={s} frontends=libLLVM,zig-cc linkers=gcc,zig-compiler-rt\n", .{ pin, digest });
+        var programs: [inputs.zig_programs.len]inputs.Fixture = undefined;
+        for (&programs, inputs.zig_programs) |*fixture, entry| fixture.* = try inputs.Fixture.load(c, source, entry);
+        const test_c = try inputs.Fixture.load(c, source, inputs.test_c);
+        const json = try inputs.Fixture.load(c, c.root, inputs.jsmn);
+        const cases = try u.json.arr(test_c.manifest, "cases");
         if (cases.len != 2 or !eq(try u.str(cases[0], "id"), "quiet") or !eq(try u.str(cases[1], "id"), "show") or
-            !eq(digest, try u.str(test_c, "zig_emitter_sha256"))) return error.UnexpectedFixture;
+            !eq(digest, try u.str(test_c.manifest, "zig_emitter_sha256"))) return error.UnexpectedFixture;
         const proxy = try self.file("capture", "-zllvm");
         try self.runner.require(&.{ "zig", "build-exe", "tools/run_real_program.zig", "-fstrip", "-fno-llvm", "-fno-lld", try c.fmt("-femit-bin={s}", .{proxy}) }, try self.log("capture", "build"), &self.env);
-        const raw = try self.file("upstream-c", ".ll");
-        try self.runner.require(&.{
-            zig,                 "cc",                   "-target",                         "x86_64-linux-gnu", "-O0",  "-Xclang", "-disable-O0-optnone", "-S", "-emit-llvm", "-g0",
-            "-fno-sanitize=all", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-builtin",     c_file, "-o",      raw,
-        }, try self.log("upstream-c", "frontend"), &self.env);
+        try self.env.put("ZIG_LOCAL_CACHE_DIR", try self.file("stage4", "-cache"));
+        try self.env.put("ZIG_GLOBAL_CACHE_DIR", try self.file("stage4", "-global-cache"));
+        const raw = try self.cFrontend(zig, test_c);
+        const json_ir = try self.cFrontend(zig, json);
         const memory_ir = try self.file("upstream-c", ".memory.ll");
         try self.runner.requireOutput(&.{ self.compiler, "--pipeline=memory-foundation", raw }, try self.log("upstream-c", "memory"), &self.env, memory_ir);
         var modes: usize = 0;
+        var executions: usize = 0;
+        var json_inputs: usize = 0;
         for (u.modes) |mode| {
             if (self.selected_mode) |selected| if (!eq(mode, selected)) continue;
-            const z_id = try c.fmt("hello-{s}", .{mode});
-            const obj = try self.zigObject(z_id, mode, zig, zig_file, proxy);
-            const hello_exe = try self.linkProgram(z_id, obj);
-            try self.runner.observe(hello_exe, &.{}, try u.json.integer(try u.get(hello, "exit_status")), try u.str(hello, "stdout"), try self.log(z_id, "run"), &self.env);
+            const dump = try self.jsonProgram(mode, json_ir, json);
+            const matched = try inputs.observeJsmn(self.runner, json, dump, mode, self.scratch, &self.env);
+            json_inputs += matched;
+            executions += matched;
             const c_id = try c.fmt("upstream-c-{s}", .{mode});
             const native = try self.emit(c_id, memory_ir, try c.fmt("--pipeline={s}", .{try u.pipeline(mode)}), &.{ "getVal", "main" });
             const exe = try self.linkProgram(c_id, native);
-            for (cases) |case| try canaries.observation(self.runner, exe, case, try self.log(c_id, try u.str(case, "id")), &self.env);
-            try c.print("upstream-row mode={s} pipeline={s} passed=hello_libc,quiet,show\n", .{ mode, try u.pipeline(mode) });
+            for (cases) |case| {
+                try canaries.observation(self.runner, exe, case, try self.log(c_id, try u.str(case, "id")), &self.env);
+                executions += 1;
+            }
+            try c.print("upstream-row mode={s} pipeline={s} program=c_compiler passed=quiet,show\n", .{ mode, try u.pipeline(mode) });
+            for (programs) |fixture| {
+                try self.zigProgram(mode, zig, fixture, proxy);
+                executions += 1;
+            }
             modes += 1;
         }
-        if (!eq(digest, try c.digest(zig)) or !eq(try c.digest(zig_file), try u.str(hello, "source_sha256")) or
-            !eq(try c.digest(c_file), try u.str(test_c, "source_sha256"))) return error.InputChanged;
-        try c.print("summary upstream-internal programs=2 modes={d} executions={d} fallback_functions=0\n", .{ modes, modes * 3 });
+        if (modes == 0 or executions != 54 * modes or json_inputs != 46 * modes) return error.IncompleteUpstreamCoverage;
+        for (programs) |fixture| try fixture.verify(c);
+        try test_c.verify(c);
+        try json.verify(c);
+        if (!eq(digest, try c.digest(zig)) or !eq(provider, try c.digest(self.compiler)) or
+            !eq(pin, u.trim(try c.capture(&.{ "git", "-C", source, "rev-parse", "HEAD" })))) return error.InputChanged;
+        try c.print("summary upstream-internal programs={d} modes={d} executions={d} jsmn_inputs={d} oracle_controls={d} fallback_functions=0\n", .{
+            programs.len + 2, modes, executions, json_inputs, json_inputs * 4,
+        });
     }
 
-    fn sourcePath(self: *Suite, root: S, manifest: u.Value) !S {
+    fn cFrontend(self: *Suite, zig: S, fixture: inputs.Fixture) !S {
+        const raw = try self.file(fixture.pin.name, ".ll");
+        try self.runner.require(&.{
+            zig,                 "cc",                   "-target",                         "x86_64-linux-gnu", "-O0",          "-Xclang", "-disable-O0-optnone", "-S", "-emit-llvm", "-g0",
+            "-fno-sanitize=all", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-builtin",     fixture.source, "-o",      raw,
+        }, try self.log(fixture.pin.name, "frontend"), &self.env);
+        return raw;
+    }
+
+    /// Match input-program's single compilation and independent owner replay.
+    fn jsonProgram(self: *Suite, mode: S, raw: S, fixture: inputs.Fixture) !S {
         const c = self.c;
-        const path = try c.join(&.{ root, try u.str(manifest, "source") });
-        if (!eq(try c.digest(path), try u.str(manifest, "source_sha256")) or
-            !eq(try u.str(manifest, "target"), "x86_64-linux-gnu")) return error.UnexpectedFixture;
-        return path;
+        const id = try c.fmt("jsmn-{s}", .{mode});
+        const object = try self.file(id, ".o");
+        const owners = try self.log(id, "owners.tsv");
+        const passes = try c.fmt("--passes=memory-foundation,{s}", .{try u.pipeline(mode)});
+        try self.runner.requireOutput(&.{
+            self.compiler,                                        "--emit=obj",             "--generic-cfg-selector", "--report-all-codegen-failures",
+            "--target=x86_64-unknown-linux-gnu",                  "--input-limit=67108864", passes,                   try c.fmt("--profile={s}", .{try self.log(id, "profile.json")}),
+            try c.fmt("--selection-owner-output={s}", .{owners}), raw,
+        }, try self.log(id, "object"), &self.env, object);
+        const functions = try u.stringSlice(c.a, try u.get(fixture.manifest, "expected_functions"));
+        const selected = try c.read(owners);
+        try canaries.owners(c, selected, functions);
+        try checkFunctions(try elf.parse(c.a, try c.read(object)), functions);
+        try self.runner.require(&.{
+            self.compiler, "--emit=selection-owner-manifest", "--generic-cfg-selector", "--target=x86_64-unknown-linux-gnu", passes, raw,
+        }, try self.log(id, "owners-replay"), &self.env);
+        if (!eq(selected, try c.read(try self.log(id, "owners-replay.stdout")))) return error.OwnershipReplayMismatch;
+        try c.print("upstream-object case={s} pipeline={s} functions={d} object_sha256={s} ownership_replay=matched\n", .{ id, passes, functions.len, try c.digest(object) });
+        return self.linkProgram(id, object);
     }
 
     fn linkProgram(self: *Suite, id: S, object: S) !S {
@@ -220,8 +283,10 @@ const Suite = struct {
         return exe;
     }
 
-    fn zigObject(self: *Suite, id: S, mode: S, zig: S, source: S, proxy: S) !S {
+    fn zigProgram(self: *Suite, mode: S, zig: S, fixture: inputs.Fixture, proxy: S) !void {
         const c = self.c;
+        const manifest = fixture.manifest;
+        const id = try c.fmt("{s}-{s}", .{ fixture.pin.name, mode });
         const capture = try self.file(id, "-capture");
         try std.Io.Dir.cwd().createDir(c.io, capture, .fromMode(0o700));
         const marker = try self.log(id, "marker");
@@ -235,19 +300,35 @@ const Suite = struct {
         try local.put("ZLLVM_EXE", proxy);
         try local.put("ZLLVM_CAPTURE_DIR", capture);
         try local.put("ZLLVM_CAPTURE_EXE", self.compiler);
-        try self.runner.require(&.{
-            zig,        "build-obj",            source,               "-lc",         try c.fmt("-O{s}", .{mode}), "-target",                           "x86_64-linux-gnu", "-mcpu=baseline", "-fllvm", "-flibllvm",
+        // The standalone test cases enter through start.main. Emit its callees
+        // too, just as the integrated real-program gate does for these cases.
+        const hello = eq(fixture.pin.name, "hello_libc");
+        if (!hello) try local.put("ZLLVM_CODEGEN_REACHABLE", "1");
+        const extra: []const S = if (manifest.object.get("extra_compile_args")) |value| try u.stringSlice(c.a, value) else &.{};
+        const command = try program.argv(c, &.{
+            zig,        "build-obj",            fixture.source,       "-lc",         try c.fmt("-O{s}", .{mode}), "-target",                           "x86_64-linux-gnu", "-mcpu=baseline", "-fllvm", "-flibllvm",
             "-fno-lto", "-fno-stack-protector", "-fno-unwind-tables", "--cache-dir", try self.file(id, "-cache"), try c.fmt("-femit-bin={s}", .{obj}),
-        }, try self.log(id, "compile"), &local);
+        }, extra);
+        try self.runner.requireWithOptions(command, try self.log(id, "compile"), &local, .{ .timeout_ms = try program.compileTimeoutMs(manifest) });
         const fields = try program.markerFields(c, try c.read(marker));
         if (!eq(fields.get("pipeline") orelse "", "preopt") or !eq(fields.get("mode") orelse "", mode) or
             !eq(fields.get("zllvm_passes") orelse "", try u.pipeline(mode))) return error.WrongOptimizerRoute;
-        const hook = try c.join(&.{ capture, "local.o" });
-        if (!u.json.eql(try elf.parse(c.a, try c.read(hook)), try elf.parse(c.a, try c.read(obj)))) return error.HookObjectMismatch;
         const owners = try self.log(id, "owners.tsv");
         try c.copy(try c.join(&.{ capture, "owners.tsv" }), owners);
-        try canaries.owners(c, try c.read(owners), &.{"hello_libc.main"});
-        return obj;
+        const functions = try inputs.checkHook(c, capture, obj, owners, hello);
+        const exe = if (hello) try self.linkProgram(id, obj) else blk: {
+            if (!eq(try u.str(manifest, "link_driver"), "zig-compiler-rt")) return error.UnsupportedProgramLinkDriver;
+            const path = try self.file(id, ".exe");
+            try self.runner.require(&.{
+                zig,                         "build-exe", obj,                "-lc",            "-fcompiler-rt", "-fllvm",                         "-flibllvm",                          "-fno-lto",
+                try c.fmt("-O{s}", .{mode}), "-target",   "x86_64-linux-gnu", "-mcpu=baseline", "--cache-dir",   try self.file(id, "-link-cache"), try c.fmt("-femit-bin={s}", .{path}),
+            }, try self.log(id, "link"), &self.env);
+            break :blk path;
+        };
+        try self.runner.observe(exe, &.{}, try u.json.integer(try u.get(manifest, "exit_status")), try u.str(manifest, "stdout"), try self.log(id, "run"), &self.env);
+        try c.print("upstream-row mode={s} pipeline={s} program={s} executions=1 functions={d} object_sha256={s}\n", .{
+            mode, try u.pipeline(mode), fixture.pin.name, functions, try c.digest(obj),
+        });
     }
 
     /// Historical toolchain regression. Never include this in z_llvm counts.
