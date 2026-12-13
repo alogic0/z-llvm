@@ -231,8 +231,12 @@ pub fn supportsLayout(text: ?[]const u8) bool {
             var spaces = std.mem.splitScalar(u8, part[3..], ':');
             while (spaces.next()) |space| if ((std.fmt.parseUnsigned(u32, space, 10) catch return false) == 0) return false;
         }
-        const offset: usize = if (std.mem.startsWith(u8, part, "p:")) 2 else if (std.mem.startsWith(u8, part, "p0:")) 3 else continue;
-        var fields = std.mem.splitScalar(u8, part[offset..], ':');
+        if (part.len == 0 or part[0] != 'p') continue;
+        // Like module_layout.pointerSpec, compare the numeric address space.
+        // A padded zero spelling must still prove the default index width.
+        const colon = std.mem.indexOfScalar(u8, part, ':') orelse return false;
+        if (colon > 1 and (std.fmt.parseUnsigned(u32, part[1..colon], 10) catch return false) != 0) continue;
+        var fields = std.mem.splitScalar(u8, part[colon + 1 ..], ':');
         if ((std.fmt.parseUnsigned(u16, fields.next() orelse return false, 10) catch return false) != 64 or
             (std.fmt.parseUnsigned(u16, fields.next() orelse return false, 10) catch return false) != 64) return false;
         if (fields.next()) |preferred| {
@@ -386,9 +390,9 @@ test "symbol byte addresses reject unproved sources spaces indexes and ranges" {
 }
 
 test "symbol layout contract proves default pointer representation and index width" {
-    for ([_]?[]const u8{ null, "", "e-p:64:64-i64:64", "e-p0:64:64:64:64", "e-p270:32:32-p271:32:32-p272:64:64-i64:64" }) |text|
+    for ([_]?[]const u8{ null, "", "e-p:64:64-i64:64", "e-p0:64:64:64:64", "e-p00:64:64:64:64", "e-p270:32:32-p271:32:32-p272:64:64-i64:64" }) |text|
         try std.testing.expect(supportsLayout(text));
-    for ([_][]const u8{ "E-p:64:64", "e-p:32:32", "e-p0:32:32", "e-p:64:128", "e-p:64:64:64:32", "e-p0:64:64:64:32", "e-p:64:64:64:64:64", "e-G1", "e-P1", "e-ni:0" }) |text|
+    for ([_][]const u8{ "E-p:64:64", "e-p:32:32", "e-p0:32:32", "e-p:64:128", "e-p:64:64:64:32", "e-p0:64:64:64:32", "e-p00:64:64:64:32", "e-p:64:64:64:64:64", "e-G1", "e-P1", "e-ni:0" }) |text|
         try std.testing.expect(!supportsLayout(text));
 }
 

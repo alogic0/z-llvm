@@ -248,7 +248,7 @@ test "address flow i32 indices require supported address spaces and 64 bit index
     const function = module.functions.items[0];
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    for ([_][]const u8{ "e-p:64:64:64:32", "e-p:32:32", "e-ni:0", "E-p:64:64" }) |layout| {
+    for ([_][]const u8{ "e-p:64:64:64:32", "e-p00:64:64:64:32", "e-p:32:32", "e-ni:0", "E-p:64:64" }) |layout| {
         const context: machine.ReadOnlyModuleContext = .{ .globals = &.{}, .named_types = &.{}, .target_datalayout = layout };
         try std.testing.expect(try addresses.legalize(arena.allocator(), function, &context) == null);
         var output = machine.MachineFunction.init(function.name, function.ret_ty);
