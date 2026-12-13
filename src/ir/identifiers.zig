@@ -64,6 +64,13 @@ pub fn isValid(text: []const u8) bool {
     return parse(text) != null;
 }
 
+/// Only an unquoted decimal spelling denotes an unnamed slot.
+pub fn numberedSlot(text: []const u8) ?u32 {
+    if (text.len == 0 or !std.ascii.isDigit(text[0])) return null;
+    const name = parse(text) orelse return null;
+    return name.numbered;
+}
+
 /// Encode a producer's literal symbol bytes as a complete LLVM named identifier.
 /// Unlike an LLVM spelling, these bytes have no quoting or escape semantics.
 pub fn fromBytes(allocator: std.mem.Allocator, bytes: []const u8) ![]u8 {

@@ -54,7 +54,10 @@ pub fn globalSymbolNameFromConstantExpr(text: []const u8) ![]const u8 {
 pub fn symbolName(name: []const u8) []const u8 {
     const without_at = if (std.mem.startsWith(u8, name, "@")) name[1..] else name;
     if (without_at.len >= 2 and without_at[0] == '"' and without_at[without_at.len - 1] == '"') {
-        return without_at[1 .. without_at.len - 1];
+        const body = without_at[1 .. without_at.len - 1];
+        // Keep the distinction between an LLVM slot and a named digit string
+        // until object emission, even on paths that normally strip quotes.
+        return if (ir.identifiers.numberedSlot(body) != null) without_at else body;
     }
     return without_at;
 }

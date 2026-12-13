@@ -2,6 +2,7 @@
 //! outer quotes; composed lowering retains them. Resolve both spellings to the
 //! same object-file bytes, decoding exactly once at the MC boundary.
 const std = @import("std");
+const numberedSlot = @import("../ir/identifiers.zig").numberedSlot;
 
 const Bytes = struct {
     text: []const u8,
@@ -40,6 +41,7 @@ const Bytes = struct {
 
 pub const Context = struct {
     pub fn hash(_: Context, name: []const u8) u64 {
+        if (numberedSlot(name)) |id| return std.hash.Wyhash.hash(1, std.mem.asBytes(&id));
         var bytes = Bytes.init(name) catch return std.hash.Wyhash.hash(0, name);
         var result = std.hash.Wyhash.init(0);
         while (bytes.next()) |byte| result.update(&.{byte});
@@ -47,6 +49,9 @@ pub const Context = struct {
     }
 
     pub fn eql(_: Context, left: []const u8, right: []const u8) bool {
+        const lhs = numberedSlot(left);
+        const rhs = numberedSlot(right);
+        if (lhs != null or rhs != null) return lhs == rhs;
         var a = Bytes.init(left) catch return std.mem.eql(u8, left, right);
         var b = Bytes.init(right) catch return std.mem.eql(u8, left, right);
         while (a.next()) |byte| if (byte != (b.next() orelse return false)) return false;
@@ -55,6 +60,17 @@ pub const Context = struct {
 };
 
 pub const Index = std.HashMap([]const u8, u32, Context, std.hash_map.default_max_load_percentage);
+
+test "numbered slots and quoted digit strings resolve to separate relocation indices" {
+    var index = Index.init(std.testing.allocator);
+    defer index.deinit();
+    try index.put("0", 1);
+    try index.put("\"0\"", 2);
+    try std.testing.expectEqual(2, index.count());
+    try std.testing.expectEqual(1, index.get("00").?);
+    try std.testing.expectEqual(2, index.get("\"\\30\"").?);
+    try std.testing.expectEqual(2, index.get("\\30").?);
+}
 
 pub fn append(allocator: std.mem.Allocator, output: *std.ArrayList(u8), name: []const u8) !void {
     var bytes = try Bytes.init(name);

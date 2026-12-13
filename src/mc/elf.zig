@@ -251,7 +251,7 @@ fn buildObjectWithOptionalModuleContext(
             continue;
         }
         symbol_name_offsets[index] = @intCast(strtab.items.len);
-        try symbol_names.append(allocator, &strtab, symbol.name);
+        try appendSymbolName(allocator, &strtab, &symbol_indices, symbol.name);
         try strtab.append(allocator, 0);
     }
 
@@ -712,6 +712,43 @@ test "ELF explicit read-only globals keep section permissions alignment symbols 
     const symbols_offset: usize = @intCast(read(u64, symtab, 24));
     const expected = [_]u16{ 2, 8, 8, 2 };
     for (expected, 1..) |section, index| try std.testing.expectEqual(section, read(u16, object, symbols_offset + index * 24 + 6));
+}
+
+// Named numeric strings own their literal ELF spelling. Only disambiguate
+// a numbered slot if both spellings would otherwise escape as the same name.
+fn appendSymbolName(allocator: std.mem.Allocator, table: *std.ArrayList(u8), indices: *const symbol_names.Index, name: []const u8) !void {
+    if (ir.identifiers.numberedSlot(name)) |slot| {
+        const quoted = try std.fmt.allocPrint(allocator, "\"{s}\"", .{name});
+        defer allocator.free(quoted);
+        if (indices.contains(quoted)) {
+            var suffix: usize = 0;
+            while (true) : (suffix += 1) {
+                var buf: [64]u8 = undefined;
+                const candidate = try std.fmt.bufPrint(&buf, "__zllvm_unnamed_{d}_{d}", .{ slot, suffix });
+                if (!indices.contains(candidate)) return table.appendSlice(allocator, candidate);
+            }
+        }
+    }
+    try symbol_names.append(allocator, table, name);
+}
+
+test "ELF names keep numbered slots separate without taking user symbols" {
+    const a = std.testing.allocator;
+    var indices = symbol_names.Index.init(a);
+    defer indices.deinit();
+    var table: std.ArrayList(u8) = .empty;
+    defer table.deinit(a);
+    try indices.put("0", 1);
+    try appendSymbolName(a, &table, &indices, "0");
+    try std.testing.expectEqualStrings("0", table.items);
+    table.clearRetainingCapacity();
+    try indices.put("\"\\30\"", 2);
+    try indices.put("\"__zllvm_unnamed_0_0\"", 3);
+    try appendSymbolName(a, &table, &indices, "0");
+    try std.testing.expectEqualStrings("__zllvm_unnamed_0_1", table.items);
+    table.clearRetainingCapacity();
+    try appendSymbolName(a, &table, &indices, "\"0\"");
+    try std.testing.expectEqualStrings("0", table.items);
 }
 
 fn orderLocalSymbols(allocator: std.mem.Allocator, symbols: *std.ArrayList(Symbol), indices: *symbol_names.Index) !u32 {
