@@ -1,26 +1,44 @@
-//! A bounded reference interpreter for the integer @probe(i32, i32) tests.
+//! Bounded integer interpreter for the behavioral, generated and optimizer tests.
 //! No compiler imports. Unknown syntax, unmodeled memory and undefined
 //! arithmetic never yield an expected value.
 const std = @import("std");
 const ir = @import("internal_ir/decode.zig");
 const Width = ir.Width;
 const Allocator = std.mem.Allocator;
+pub const Value = struct {
+    width: Width,
+    bits: u128,
+
+    pub fn pointer(bits: u128) Value {
+        return .{ .width = 0, .bits = bits };
+    }
+    pub fn word(n: i32) Value {
+        return .{ .width = 32, .bits = @as(u32, @bitCast(n)) };
+    }
+};
 
 pub const Program = struct {
     arena: std.heap.ArenaAllocator,
     functions: []const ir.Function,
+    globals: []const ir.Global,
     probe: usize,
 
     /// The caller may release the input text after parsing.
-    pub fn parse(allocator: Allocator, source: []const u8) !Program {
+    pub fn decode(allocator: Allocator, source: []const u8) !Program {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
-        const functions = try ir.decodeModule(arena.allocator(), source);
-        const probe = ir.findFunction(functions, "probe") orelse return error.InvalidIR;
-        const entry = functions[probe];
+        const module = try ir.decodeModule(arena.allocator(), source);
+        return .{ .arena = arena, .functions = module.functions, .globals = module.globals, .probe = module.functions.len };
+    }
+
+    pub fn parse(allocator: Allocator, source: []const u8) !Program {
+        var program = try decode(allocator, source);
+        errdefer program.deinit();
+        program.probe = ir.findFunction(program.functions, "probe") orelse return error.InvalidIR;
+        const entry = program.functions[program.probe];
         if (entry.returns != 32 or entry.argc != 2 or entry.slots.items[0].width != 32 or
             entry.slots.items[1].width != 32) return error.InvalidIR;
-        return .{ .arena = arena, .functions = functions, .probe = probe };
+        return program;
     }
 
     pub fn deinit(self: *Program) void {
@@ -29,9 +47,26 @@ pub const Program = struct {
     }
 
     pub fn eval(self: *const Program, x: i32, y: i32) !i32 {
-        var machine: Machine = .{ .functions = self.functions };
+        if (self.probe >= self.functions.len) return error.InvalidIR;
+        var machine = try Machine.init(self);
         const value = try machine.call(self.probe, &.{ @as(u32, @bitCast(x)), @as(u32, @bitCast(y)) }, 0);
         return @bitCast(@as(u32, @intCast(value)));
+    }
+
+    pub fn function(self: *const Program, name: []const u8) !ir.Function {
+        return self.functions[ir.findFunction(self.functions, name) orelse return error.MissingFixture];
+    }
+
+    pub fn isFolded(self: *const Program, name: []const u8) !bool {
+        const f = try self.function(name);
+        if (f.blocks.items.len != 1) return false;
+        const list = f.blocks.items[0].instructions.items;
+        return list.len == 1 and list[0].kind == .ret and list[0].args[0] == .immediate;
+    }
+
+    pub fn global(self: *const Program, name: []const u8) !u128 {
+        for (self.globals, 0..) |g, i| if (std.mem.eql(u8, g.name, name)) return ir.address(i);
+        return error.MissingGlobal;
     }
 };
 
@@ -41,13 +76,13 @@ pub fn evaluate(allocator: Allocator, source: []const u8, x: i32, y: i32) !i32 {
     return program.eval(x, y);
 }
 
-fn signed(bits: u64, width: Width) i64 {
-    const shift: u6 = @intCast(64 - width);
-    return @as(i64, @bitCast(bits << shift)) >> shift;
+fn signed(bits: u128, width: Width) i128 {
+    const shift: u7 = @intCast(128 - width);
+    return @as(i128, @bitCast(bits << shift)) >> shift;
 }
 
-fn binary(op: ir.Alu, width: Width, a: u64, b: u64) !u64 {
-    const result: u64 = switch (op) {
+fn binary(op: ir.Alu, width: Width, a: u128, b: u128) !u128 {
+    const result: u128 = switch (op) {
         .add => a +% b,
         .sub => a -% b,
         .mul => a *% b,
@@ -56,7 +91,7 @@ fn binary(op: ir.Alu, width: Width, a: u64, b: u64) !u64 {
         .xor => a ^ b,
         .shl, .lshr, .ashr => blk: {
             if (b >= width) return error.UndefinedBehavior;
-            const count: u6 = @intCast(b);
+            const count: u7 = @intCast(b);
             if (op == .shl) break :blk a << count;
             if (op == .lshr) break :blk a >> count;
             break :blk @bitCast(signed(a, width) >> count);
@@ -66,7 +101,7 @@ fn binary(op: ir.Alu, width: Width, a: u64, b: u64) !u64 {
             break :blk if (op == .udiv) a / b else a % b;
         },
         .sdiv, .srem => blk: {
-            if (b == 0 or (a == (@as(u64, 1) << @intCast(width - 1)) and b == ir.mask(width)))
+            if (b == 0 or (a == (@as(u128, 1) << @intCast(width - 1)) and b == ir.mask(width)))
                 return error.UndefinedBehavior;
             const lhs = signed(a, width);
             const rhs = signed(b, width);
@@ -76,7 +111,7 @@ fn binary(op: ir.Alu, width: Width, a: u64, b: u64) !u64 {
     return result & ir.mask(width);
 }
 
-fn compare(predicate: ir.Predicate, width: Width, a: u64, b: u64) bool {
+fn compare(predicate: ir.Predicate, width: Width, a: u128, b: u128) bool {
     return switch (predicate) {
         .eq => a == b,
         .ne => a != b,
@@ -91,50 +126,164 @@ fn compare(predicate: ir.Predicate, width: Width, a: u64, b: u64) bool {
     };
 }
 
-// Only scalar, non-escaping stack slots are admitted. Each access starts at
-// byte zero. The low bits hold the initialized prefix in x86-64 byte order.
+// Bounded x86-64 little-endian storage. A pointer cell carries an object
+// identity, never a host address. Reject type punning through pointer cells.
 const Cell = struct {
-    capacity: Width,
+    bytes: u8,
     alignment: u8,
-    initialized: Width = 0,
-    bits: u64 = 0,
+    immutable: bool = false,
+    pointer: bool = false,
+    initialized: u128 = 0,
+    bits: u128 = 0,
 
-    fn check(self: Cell, width: Width, alignment: u8) !void {
-        if (width > self.capacity) return error.UndefinedBehavior;
-        if (alignment > self.alignment) return error.UnsupportedIR;
+    fn shift(self: *const Cell, ptr: u128, width: Width, alignment: u8) !u7 {
+        const offset: u64 = @truncate(ptr);
+        if (self.pointer != (width == 0)) return error.UnsupportedIR;
+        const size = if (self.pointer) @as(u8, 8) else width / 8;
+        if (size > self.bytes or offset > self.bytes - size) return error.UndefinedBehavior;
+        if (offset % alignment != 0) return error.UndefinedBehavior;
+        if (self.alignment < alignment) return error.UnsupportedIR;
+        return @intCast(offset * 8);
     }
 
-    fn store(self: *Cell, width: Width, alignment: u8, value: u64) !void {
-        try self.check(width, alignment);
-        self.bits = (self.bits & ~ir.mask(width)) | value;
-        self.initialized = @max(self.initialized, width);
+    fn store(self: *Cell, ptr: u128, width: Width, alignment: u8, value: u128) !void {
+        if (self.immutable) return error.UndefinedBehavior;
+        const count = try self.shift(ptr, width, alignment);
+        const mask = if (width == 0) std.math.maxInt(u128) else ir.mask(width) << count;
+        self.bits = (self.bits & ~mask) | (value << count);
+        self.initialized |= mask;
     }
 
-    fn load(self: Cell, width: Width, alignment: u8) !u64 {
-        try self.check(width, alignment);
-        if (self.initialized < width) return error.UndefinedBehavior;
-        return self.bits & ir.mask(width);
+    fn load(self: *const Cell, ptr: u128, width: Width, alignment: u8) !u128 {
+        const count = try self.shift(ptr, width, alignment);
+        const mask = if (width == 0) std.math.maxInt(u128) else ir.mask(width) << count;
+        if (self.initialized & mask != mask) return error.UndefinedBehavior;
+        return (self.bits & mask) >> count;
     }
 };
 
 const ExecutionError = error{ InvalidIR, UnsupportedIR, UndefinedBehavior, ResourceLimit, StepLimit };
-const Machine = struct {
+pub const Machine = struct {
     functions: []const ir.Function,
     remaining: usize = 8192,
     active: u32 = 0,
+    objects: [ir.max_slots]Cell = undefined,
+    used: usize = 0,
+    calls: [16][2]i32 = @splat(.{ 0, 0 }),
+    call_count: usize = 0,
+    // Local IR calls take integer arguments only, so callees cannot access
+    // their callers' stack. Global effects still propagate through calls.
+    global_access: ir.Access = .readwrite,
 
-    fn call(self: *Machine, index: usize, args: []const u64, depth: usize) ExecutionError!u64 {
+    pub fn init(program: *const Program) !Machine {
+        var m = Machine{ .functions = program.functions };
+        for (program.globals) |g| {
+            _ = try m.alloc(.{
+                .bytes = if (g.width == 0) 8 else g.width / 8,
+                .alignment = g.alignment,
+                .pointer = g.width == 0,
+                .immutable = g.immutable,
+                .initialized = std.math.maxInt(u128),
+                .bits = g.initial.?,
+            });
+        }
+        return m;
+    }
+
+    fn alloc(self: *Machine, new: Cell) !u128 {
+        if (self.used == self.objects.len) return error.ResourceLimit;
+        self.objects[self.used] = new;
+        defer self.used += 1;
+        return ir.address(self.used);
+    }
+
+    fn object(self: *Machine, ptr: u128) !*Cell {
+        const id = ptr >> 64;
+        if (id >= self.used) return error.UndefinedBehavior;
+        return &self.objects[@intCast(id)];
+    }
+
+    const Origin = enum { other, argument, readonly };
+
+    fn origin(operand: ir.Value, origins: []const Origin) Origin {
+        return if (operand == .local) origins[operand.local] else .other;
+    }
+
+    fn access(self: *Machine, ptr: u128, base: usize, permission: ir.Access, source: Origin, write: bool) !*Cell {
+        const id = ptr >> 64;
+        if (id < base) {
+            const allowed = if (source == .other) self.global_access else permission;
+            if (allowed == .none or (write and (allowed == .read or source == .readonly))) return error.UndefinedBehavior;
+        }
+        return self.object(ptr);
+    }
+
+    pub fn words(self: *Machine, initial: []const i32) !u128 {
+        if (initial.len == 0 or initial.len > 4) return error.ResourceLimit;
+        const base = try self.alloc(.{ .bytes = @intCast(4 * initial.len), .alignment = 4 });
+        for (initial, 0..) |v, i| try self.store(base + 4 * i, Value.word(v));
+        return base;
+    }
+
+    pub fn store(self: *Machine, ptr: u128, value: Value) !void {
+        if (value.width != 32 and value.width != 0) return error.UnsupportedIR;
+        try (try self.object(ptr)).store(ptr, value.width, 1, value.bits);
+    }
+
+    pub fn loadWord(self: *Machine, ptr: u128) !i32 {
+        return @bitCast(@as(u32, @intCast(try (try self.object(ptr)).load(ptr, 32, 4))));
+    }
+
+    pub fn loadPointer(self: *Machine, ptr: u128) !u128 {
+        return (try self.object(ptr)).load(ptr, 0, 8);
+    }
+
+    pub fn invoke(self: *Machine, name: []const u8, args: []const Value) !Value {
+        const index = ir.findFunction(self.functions, name) orelse return error.MissingFixture;
+        const f = self.functions[index];
+        if (f.argc != args.len) return error.InvalidSignature;
+        var bits: [ir.max_arguments]u128 = undefined;
+        for (args, 0..) |arg, i| {
+            if (arg.width != f.slots.items[i].width) return error.InvalidSignature;
+            if (arg.width != 0 and arg.bits > ir.mask(arg.width)) return error.InvalidArgument;
+            bits[i] = arg.bits;
+        }
+        return .{ .width = f.returns, .bits = try self.call(index, bits[0..args.len], 0) };
+    }
+
+    fn call(self: *Machine, index: usize, args: []const u128, depth: usize) ExecutionError!u128 {
         if (depth == 16) return error.ResourceLimit;
         const f = self.functions[index];
+        if (f.observer) {
+            if (self.global_access != .readwrite) return error.UndefinedBehavior;
+            if (self.call_count == self.calls.len) return error.ResourceLimit;
+            const pair = &self.calls[self.call_count];
+            for (pair, args) |*item, arg| item.* = @bitCast(@as(u32, @intCast(arg)));
+            self.call_count += 1;
+            const sum = std.math.add(i32, pair[0], pair[1]) catch return error.UndefinedBehavior;
+            return @as(u32, @bitCast(sum));
+        }
+        const base = self.used;
+        defer self.used = base;
+        const inherited = self.global_access;
+        defer self.global_access = inherited;
+        self.global_access = switch (f.access) {
+            .none, .argmem => .none,
+            .read => if (inherited == .none) .none else .read,
+            .readwrite => inherited,
+        };
         const bit = @as(u32, 1) << @intCast(index);
         if (f.norecurse and self.active & bit != 0) return error.UndefinedBehavior;
         const caller = self.active;
         self.active |= bit;
         defer self.active = caller;
-        var locals: [ir.max_slots]u64 = undefined;
+        var locals: [ir.max_slots]u128 = undefined;
         @memcpy(locals[0..args.len], args);
-        var objects: [ir.max_slots]Cell = undefined;
-        var incoming: [ir.max_slots]u64 = undefined;
+        var origins: [ir.max_slots]Origin = @splat(.other);
+        for (0..args.len) |i| {
+            if (f.slots.items[i].width == 0) origins[i] = if (f.readonly[i]) .readonly else .argument;
+        }
+        var incoming: [ir.max_slots]u128 = undefined;
         var block: usize = 0;
         var previous: ?usize = null;
         while (true) {
@@ -158,7 +307,7 @@ const Machine = struct {
             for (instructions[count..]) |ins| {
                 const a = ins.args[0].read(&locals);
                 const b = ins.args[1].read(&locals);
-                const value: u64 = switch (ins.kind) {
+                const value: u128 = switch (ins.kind) {
                     .phi => unreachable,
                     .ret => return a,
                     .jump => |target| {
@@ -171,21 +320,26 @@ const Machine = struct {
                     .select => if (a != 0) b else ins.args[2].read(&locals),
                     .cast => |cast| blk: {
                         const width = f.slots.items[ins.result.?].width;
-                        const extended: u64 = if (cast == .sext) @bitCast(signed(a, ins.width)) else a;
+                        const extended: u128 = if (cast == .sext) @bitCast(signed(a, ins.width)) else a;
                         break :blk extended & ir.mask(width);
                     },
                     .call => |callee| blk: {
-                        var values: [ir.max_arguments]u64 = undefined;
+                        var values: [ir.max_arguments]u128 = undefined;
                         for (values[0..callee.count], ins.args[0..callee.count]) |*v, operand| v.* = operand.read(&locals);
                         break :blk try self.call(callee.index, values[0..callee.count], depth + 1);
                     },
-                    .alloca => |alignment| blk: {
-                        objects[ins.result.?] = .{ .capacity = ins.width, .alignment = alignment };
-                        break :blk ins.result.?;
+                    .alloca => |alignment| try self.alloc(.{ .bytes = ins.width / 8, .alignment = alignment }),
+                    .gep => |width| blk: {
+                        origins[ins.result.?] = origin(ins.args[0], &origins);
+                        const delta: u64 = @truncate(@as(u128, @bitCast(signed(b, width))));
+                        const offset: u64 = @truncate(a);
+                        break :blk (a & ~ir.mask(64)) | (offset +% delta *% (ins.width / 8));
                     },
-                    .load => |alignment| try objects[a].load(ins.width, alignment),
+                    .load => |alignment| try (try self.access(a, base, f.access, origin(ins.args[0], &origins), false)).load(a, ins.width, alignment),
                     .store => |alignment| {
-                        try objects[b].store(ins.width, alignment, a);
+                        // A stack address must never survive its frame.
+                        if (ins.width == 0 and a >> 64 >= base) return error.UnsupportedIR;
+                        try (try self.access(b, base, f.access, origin(ins.args[1], &origins), true)).store(b, ins.width, alignment, a);
                         continue;
                     },
                 };
@@ -292,36 +446,28 @@ test "optimized branch fixture distinguishes signed-comparison and PHI mutations
 
 pub const optimizer_fixture = "test/opt/inputs/optimizer_correctness.ll";
 
-/// Interpret the five supported integer regressions in the original module
-/// and in each serialized pipeline result. Keep their attribute declarations.
+// The first five checks are also part of the generated program suite.
+pub const folds = [_]struct { name: []const u8, expected: Value }{
+    .{ .name = "signed_div", .expected = .{ .width = 8, .bits = 255 } },
+    .{ .name = "signed_rem", .expected = .{ .width = 8, .bits = 255 } },
+    .{ .name = "signed_compare_bitpattern", .expected = Value.word(1) },
+    .{ .name = "equal_compare_bitpattern", .expected = Value.word(1) },
+    .{ .name = "unsigned_spelling_mul", .expected = .{ .width = 64, .bits = 1 } },
+    .{ .name = "wide_mul", .expected = .{ .width = 128, .bits = 0 } },
+    .{ .name = "wide_add", .expected = .{ .width = 128, .bits = 1 << 127 } },
+    .{ .name = "wide_sub", .expected = .{ .width = 128, .bits = (1 << 127) - 1 } },
+    .{ .name = "unsigned_compare_wide", .expected = Value.word(1) },
+};
+
 pub fn checkOptimizerIntegers(a: Allocator, text: []const u8, folded: bool) !usize {
-    const rows = [_]struct { signature: []const u8, conversion: []const u8, expected: i32 }{
-        .{ .signature = "i8 @signed_div()", .conversion = "%r = sext i8 %v to i32 ret i32 %r", .expected = -1 },
-        .{ .signature = "i8 @signed_rem()", .conversion = "%r = sext i8 %v to i32 ret i32 %r", .expected = -1 },
-        .{ .signature = "i32 @signed_compare_bitpattern()", .conversion = "ret i32 %v", .expected = 1 },
-        .{ .signature = "i32 @equal_compare_bitpattern()", .conversion = "ret i32 %v", .expected = 1 },
-        .{ .signature = "i64 @unsigned_spelling_mul()", .conversion = "%r = trunc i64 %v to i32 ret i32 %r", .expected = 1 },
-    };
+    var program = try Program.decode(a, text);
+    defer program.deinit();
+    const rows = folds[0..5];
     for (rows) |row| {
-        const marker = try std.mem.concat(a, u8, &.{ "define ", row.signature });
-        defer a.free(marker);
-        if (std.mem.count(u8, text, marker) != 1) return error.MissingFixture;
-        const pos = std.mem.indexOf(u8, text, marker).?;
-        const end = std.mem.indexOfScalarPos(u8, text, pos, '}') orelse return error.MissingFixture;
-        const function = text[pos .. end + 1];
-        const body = std.mem.indexOfScalar(u8, function, '{') orelse return error.MissingFixture;
-        var attributes: []const u8 = "";
-        if (std.mem.indexOfScalar(u8, function[0..body], '#')) |start| {
-            const group = std.mem.trimEnd(u8, function[start..body], " \t");
-            const label = try std.mem.concat(a, u8, &.{ "attributes ", group, " =" });
-            defer a.free(label);
-            const declaration = std.mem.indexOf(u8, text, label) orelse return error.MissingAttributes;
-            attributes = std.mem.sliceTo(text[declaration..], '\n');
-        }
-        if (folded and std.mem.indexOfScalar(u8, function[body..], '=') != null) return error.MissedIntegerFold;
-        const source = try std.mem.concat(a, u8, &.{ prefix, "%v = call ", row.signature, " ", row.conversion, " }\n", function, "\n", attributes });
-        defer a.free(source);
-        if (row.expected != try evaluate(a, source, 0, 0)) return error.IncorrectIntegerFold;
+        if (folded and !try program.isFolded(row.name)) return error.MissedIntegerFold;
+        var m = try Machine.init(&program);
+        const answer = try m.invoke(row.name, &.{});
+        if (!std.meta.eql(answer, row.expected)) return error.IncorrectIntegerFold;
     }
     return rows.len;
 }
@@ -369,10 +515,84 @@ test "unknown flags and poisoned results never produce expected values" {
         prefix ++ "%a = freeze i32 %x ret i32 %a }",
         prefix ++ "%a = trunc i32 %x to i8 %b = zext nneg i8 %a to i32 ret i32 %b }",
         prefix ++ "%a = add i32 %x, poison ret i32 %a }",
-        prefix ++ "%a = add i128 0, 1 ret i32 0 }",
+        prefix ++ "%a = add i129 0, 1 ret i32 0 }",
         "define i32 @probe(i32 %x, i32 %y) #0 { ret i32 0 } attributes #0 = { noreturn }",
     };
     for (unsupported) |source| try testing.expectError(error.UnsupportedIR, Program.parse(testing.allocator, source));
     const recursive = "define i32 @probe(i32 %x, i32 %y) #1 { %r = call i32 @probe(i32 %x, i32 %y) ret i32 %r } attributes #1 = { norecurse }";
     try testing.expectError(error.UndefinedBehavior, evaluate(testing.allocator, recursive, 0, 0));
+}
+
+test "declared widths include bit 32 and both signed endpoints at 128 bits" {
+    const text =
+        \\define i64 @product() { ret i64 4294967297 }
+        \\define i128 @largest() { ret i128 340282366920938463463374607431768211455 }
+        \\define i128 @lowest() { ret i128 -170141183460469231731687303715884105728 }
+        \\define i128 @rot() { %v = shl i128 1, 127 ret i128 %v }
+    ;
+    var p = try Program.decode(testing.allocator, text);
+    defer p.deinit();
+    var m = try Machine.init(&p);
+    try testing.expectEqual(Value{ .width = 64, .bits = 4294967297 }, try m.invoke("product", &.{}));
+    try testing.expectEqual(Value{ .width = 128, .bits = std.math.maxInt(u128) }, try m.invoke("largest", &.{}));
+    for ([_][]const u8{ "lowest", "rot" }) |name| {
+        try testing.expectEqual(Value{ .width = 128, .bits = 1 << 127 }, try m.invoke(name, &.{}));
+    }
+    try testing.expectError(error.InvalidIR, Program.decode(testing.allocator, "define i128 @v(){ret i128 -170141183460469231731687303715884105729}"));
+    try testing.expectError(error.InvalidIR, Program.decode(testing.allocator, "define i128 @v(){ret i128 340282366920938463463374607431768211456}"));
+}
+
+test "object identities survive forward references, indexed loads and namespace collisions" {
+    const text =
+        \\@p = global ptr @cell
+        \\@cell = internal global i32 1
+        \\define i32 @pick(ptr %cell, i32 %index) {
+        \\  %p = load ptr, ptr @p
+        \\  store i32 11, ptr %p
+        \\  %a = load i32, ptr @cell
+        \\  %slot = getelementptr i32, ptr %cell, i32 %index
+        \\  %b = load i32, ptr %slot
+        \\  %result = add i32 %a, %b
+        \\  ret i32 %result
+        \\}
+    ;
+    var p = try Program.decode(testing.allocator, text);
+    defer p.deinit();
+    var m = try Machine.init(&p);
+    const array = Value.pointer(try m.words(&.{ 20, 31 }));
+    try testing.expectEqual(Value.word(42), try m.invoke("pick", &.{ array, Value.word(1) }));
+    try testing.expectEqual(11, try m.loadWord(try p.global("cell")));
+    for ([_]i32{ -1, 2 }) |index| try testing.expectError(error.UndefinedBehavior, m.invoke("pick", &.{ array, Value.word(index) }));
+    try testing.expectError(error.InvalidSignature, m.invoke("pick", &.{ Value.word(0), Value.word(0) }));
+    try testing.expectError(error.InvalidIR, Program.decode(testing.allocator, "@p = global ptr @absent"));
+    try testing.expectError(error.InvalidIR, Program.decode(testing.allocator, "@p = global i32 0 @p = global i32 2"));
+    try testing.expectError(error.InvalidIR, Program.decode(testing.allocator, "@p = global i32 0 define i32 @p(){ret i32 0}"));
+}
+
+test "memory permissions constrain indexed arguments and nested global effects" {
+    const source =
+        \\@cell = internal global i32 1
+        \\define i32 @write(ptr readonly captures(none) %p) {
+        \\  %q = getelementptr i32, ptr %p, i32 1
+        \\  store i32 2, ptr %q
+        \\  ret i32 0
+        \\}
+        \\define i32 @read(ptr %p) #0 {
+        \\  %q = getelementptr i32, ptr %p, i32 1
+        \\  %v = load i32, ptr %q
+        \\  ret i32 %v
+        \\}
+        \\define i32 @store() { store i32 2, ptr @cell ret i32 0 }
+        \\define i32 @outer() #1 { %v = call i32 @store() ret i32 %v }
+        \\attributes #0 = { memory(argmem: readwrite) }
+        \\attributes #1 = { memory(read) }
+    ;
+    var p = try Program.decode(testing.allocator, source);
+    defer p.deinit();
+    var m = try Machine.init(&p);
+    const base = Value.pointer(try m.words(&.{ 5, 6 }));
+    try testing.expectError(error.UndefinedBehavior, m.invoke("write", &.{base}));
+    try testing.expectEqual(Value.word(6), try m.invoke("read", &.{base}));
+    try testing.expectError(error.UndefinedBehavior, m.invoke("outer", &.{}));
+    try testing.expectEqual(@as(i32, 1), try m.loadWord(try p.global("cell")));
 }

@@ -11,23 +11,78 @@ point (25%) and generated programs (25%). Reserve 15% for ABI and machine
 code checks and 5% for auditing Clang dependencies. Revisit these estimates
 after the first five functions, cancellation fixture and 256-seed timing run.
 
+## Implementation and findings
+
+The [replay and audit commands](../differential_testing.md#optimizer-audit-and-nightly-runs)
+and [build targets](../../build.zig) implement the three tasks below.
+The original comparison policy remains in force. The cycle adds focused
+test evidence and changes no production code, gate membership or cache
+contract. Use the existing validation tiers for any compiler fix.
+
+- **Integer results.** The interpreter checks all 102 original invocations,
+  six extra observations, 19 deliberate faults and a pass-prefix control.
+  It reports 4,294,967,297 for the bit-32 fault where the historical
+  truncation reported 1. The injected first change appears after
+  `instcombine` with the preceding good result after `early-cse`.
+- **Native scope.** The selector rejects the indexed GEP in `licm_load`
+  on all three versions. The local caller therefore runs the two witness
+  definitions extracted after optimization with their storage and attributes.
+  The Clang 22 audit runs the full modules. It checks matching input and
+  transformed IR digests, and shows that the original C harness misses
+  all six swapped-argument and redirected-store faults.
+- **Floating point.** Four cancellation pipelines pass 20,480 observations,
+  80 extra halfway observations and 16 exact controls in total. The three
+  release pipelines each pass 1,056 negations, 44 conversions and 32,784
+  fused or separately rounded results. The reference audit also checks
+  the original and transformed cancellation and negation IR with Clang.
+- **Historical FMA finding.** The separate `frozen_fma` challenge finds
+  2,051 disagreements in 8,192 seeded triples plus one reduced example.
+  For 2⁻⁶⁰⁰ × 2⁻⁶⁰⁰ + 1, the exact product 2⁻¹²⁰⁰ lies below half an
+  ulp at 1. The rounded result is `3ff0000000000000`. All four combinations
+  of Clang and local main and helper objects returned `fff8000000000001`.
+  The intrinsic tests pass the example. The discrepancy is still open
+  in the frozen program. Keep its original differential test unchanged
+  and the failing mathematical challenge explicit.
+- **Generator.** A local 256-seed run from `0xffffff80` crossed zero in
+  232.527 seconds with 256 distinct IR digests, 32 programs per family
+  and no failures. The final workspace scan measured 123,346,944 allocated
+  bytes after driver cleanup. The signed-comparison control reduced 349
+  bytes to 267, four blocks to three, three branches to one and one PHI
+  to zero, and reproduced the same mismatch from empty caches.
+  The local rehearsal for UTC day 20800 passed 2,048 seeds with 2,048
+  distinct IR digests and 256 programs per family. Its eight concurrent
+  jobs took 242.844 to 243.832 seconds each using a prebuilt provider.
+  With one report omitted or repeated, the checker rejected the run.
+- **ABI and objects.** The default native suite checks 35 programs,
+  337,212 observations, 36 traps and 30 controls. Separate checks catch
+  RBX and R12 clobbers, misaligned stack entry, the wrong relocation
+  addend, a damaged call opcode and a nonzero variadic vector count.
+
+The isolated Debian run used Zig 0.17.0 without network access, host
+compilers or LLVM utilities. It passed the Zig-only checks and weekly
+32-seed range. The GCC-backed checks and Clang audit run on the integration
+host separately. The host passed 2,598 unit tests, 81 structural tests,
+60 mandatory ABI comparisons and the existing 11-fixture optimizer suite.
+The [nightly workflow](../../.github/workflows/optimizer-nightly.yml)
+requires a manual hosted timing run before enabling its schedule.
+
 ## First change
 
 **Catch an error in the upper half of a 64-bit result.** In
 [`unsigned_spelling_mul`](../../test/opt/inputs/optimizer_correctness.ll),
 the product of two all-ones values modulo 2⁶⁴ is 1. The
-[current interpreter check](../../tools/internal_ir.zig) truncates that result
+[original interpreter check](../../tools/internal_ir.zig) truncated that result
 to 32 bits. In the review probe, both pipelines passed all five checks
 with either 1 or `0x0000000100000001` in the folded IR. The
 [existing C harness](../../test/opt/optimizer_correctness_harness.c) checks
 all 64 bits.
 
-- [ ] Add a test that changes only bit 32 of the folded result in a temporary
+- [x] Add a test that changes only bit 32 of the folded result in a temporary
   copy. Show that the old comparison accepts it and the new one reports the
   exact wrong value. A syntax error or failed compilation cannot satisfy it.
-- [ ] Return the declared width and all result bits from the interpreter.
+- [x] Return the declared width and all result bits from the interpreter.
   Preserve the existing `i32` entry point for behavioral and generated tests.
-- [ ] Add the proposed `zig build test-optimizer-internal` target. Start with
+- [x] Add the `zig build test-optimizer-internal` target. Start with
   the five existing functions, the original IR and both current pipelines.
   Keep the existing structural fold checks and exercise the target in an
   isolated environment without Clang or LLVM utilities.
@@ -90,18 +145,18 @@ Report native execution separately and investigate every disagreement.
 
 ### 2. Check floating-point results independently
 
-- [ ] Start with the [cancellation fixture](../../test/opt/inputs/fast_math_cancellation.ll)
+- [x] Start with the [cancellation fixture](../../test/opt/inputs/fast_math_cancellation.ll)
   and [its harness](../../test/opt/fast_math_cancellation_harness.c).
   Reuse the exact finite inputs, expected results and four fault controls.
   Compile the C harness with GCC and link it against locally emitted objects.
   Keep fast math disabled in the harness itself.
   Record any missing object support explicitly.
-- [ ] Cross-check strict `f32` and `f64` rounding with independent bit
+- [x] Cross-check strict `f32` and `f64` rounding with independent bit
   patterns computed from integer significands and exponents. Cover both
   zero signs, subnormals, halfway cases and the stored intermediate value.
   Keep the project's expected fast-math transformations separate from strict
   arithmetic. Check that partial flags do not authorize the same rewrite.
-- [ ] Next cover [extended negation](../../test/opt/inputs/extended_fneg.ll),
+- [x] Next cover [extended negation](../../test/opt/inputs/extended_fneg.ll),
   conversions and fused multiply-add. Include infinities and NaNs only when
   the operation and flags permit them. Check NaN payloads only where specified.
   Include an input where a fused result differs from two rounded operations.
@@ -126,24 +181,25 @@ existing FMA checks.
 
 ### 3. Find and reduce new failures
 
-- [ ] Keep the [eight-seed default](../../tools/internal_generated.zig) and
+- [x] Keep the [eight-seed default](../../tools/internal_generated.zig) and
   [weekly 32-seed run](../../.github/workflows/ci.yml) reproducible. Measure
   a 256-seed run before scheduling larger jobs. Record elapsed time, disk
   use, distinct IR digests, operation families and failures by stage.
-- [ ] Target 2,048 seeds per night in eight disjoint runs of 256. Publish
+- [x] Target 2,048 seeds per night in eight disjoint runs of 256. Publish
   each run's starting seed and count before launch. Rotate ranges
-  deterministically modulo 2³². Measure each job against the 30-minute CI
+  deterministically modulo 2³².
+- [ ] Measure each hosted job against the 30-minute CI
   budget before scheduling. Split slow jobs while preserving the planned
   seed set and the 256-seed limit per command.
-- [ ] Count only generated programs toward seed coverage. Report historical
+- [x] Count only generated programs toward seed coverage. Report historical
   fixtures, captured samples, fault controls and reduction replays separately.
   Record each seed's start, then its outcome and any failing stage. After
   an interruption, distinguish unfinished seeds from those never started.
-- [ ] Compare the generator's answer, interpretations before and after
+- [x] Compare the generator's answer, interpretations before and after
   optimization, and both executable routes. Preserve the first differing
   input, stage, expected and actual results during reduction. Extend reduction
   beyond neutral instruction pairs to branches, PHIs and calls.
-- [ ] Replay the minimized case from empty caches. Promote confirmed defects
+- [x] Replay the minimized case from empty caches. Promote confirmed defects
   to fixed tests with an independently reviewed answer. Report support gaps
   by first failing stage and affected programs. Keep expected rejections,
   newly lost support, timeouts and harness failures distinct.
@@ -213,3 +269,15 @@ reports and unique minimized failures in the evidence root. Use temporary
 storage for generated sources, harnesses, executables, objects and caches.
 Retain a pipeline only through its named consumers, release it after review,
 collect at each idle boundary and record the receipt and remaining holds.
+
+Implementation uses `batch-01` under the same evidence root. Each of
+`integer-*`, `floating-*`, `generated-*` and `integration-*` builds its own
+test drivers. Their unit tests, native callers and fault controls consume
+the temporary modules, objects, executables and caches. The `sweep-*` runs
+measure the generated corpus and check the range reports. The `audit-*`
+runs pair the independent and external checks on the same inputs. Keep
+the command results, compact reports, timing and disk observations, tool
+and input identities, failure diagnostics and collection receipts. Each
+stage closes after its checks. Use fresh roots for retries and collect
+failed work only after diagnosis. No new binary pins or shared pipelines
+are planned.

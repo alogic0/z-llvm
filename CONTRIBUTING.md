@@ -29,6 +29,7 @@ The scheduled Debug job also runs 32 seeds starting at `0x5eed1234`.
 
 ```sh
 zig build test-internal-unit test-behavioral-internal test-generated-internal -j2
+zig build test-optimizer-internal test-optimizer-native -j2
 zig build test-behavioral-internal -- --case nested_calls
 zig build test-generated-internal -- --seed 0x5eed1234 --count 1
 ```
@@ -36,6 +37,9 @@ zig build test-generated-internal -- --seed 0x5eed1234 --count 1
 Add `--audit` after the argument separator on the behavioral command to
 compare with Clang 22. The audit requires that compiler and fails if it is
 missing. Keep the existing integration checks for changes that require them.
+For floating point, use `zig build test-floating-internal` with GCC.
+The [optimizer audit and nightly instructions](docs/differential_testing.md#optimizer-audit-and-nightly-runs)
+cover paired Clang comparisons, failure replay and seed accounting.
 
 Successful ReleaseSafe push and manual jobs provide the standalone optimizer
 as `z_llvm-ReleaseSafe-x86_64-linux.tar.gz` for 14 days. Open the
@@ -44,7 +48,7 @@ The full SDK has a permanent [release download](docs/install_toolchain.md#instal
 A separate CI job verifies the public assets and compiles and runs hello using the downloaded SDK.
 
 When upgrading Zig, update `.zigversion` and the matching archive version
-and SHA-256 in the CI workflow together.
+and SHA-256 in the [shared CI installer](.github/actions/setup-zig/action.yml) together.
 
 Use `zig build test-unit -Dtest-filter=NAME` for focused iteration. Format
 changed first-party Zig files with `zig fmt`. Keep vendored sources unchanged;

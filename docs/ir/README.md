@@ -25,10 +25,14 @@ The upstream mapping uses LLVM 22 checkout `c0262e742787`.
 | --- | --- |
 | `lib/ExecutionEngine/Interpreter/Execution.cpp`, `Interpreter::visitBinaryOperator`, `visitICmpInst`, `visitTruncInst` and `visitSExtInst` | Fixed-width bit patterns, signed division toward zero, signed and unsigned comparisons and integer conversions. |
 | Same file, `visitBranchInst`, `SwitchToNewBasicBlock` and `visitCallBase` | Predecessor selection, simultaneous PHI updates and local calls. |
-| Same file, `visitLoadInst` and `visitStoreInst` | Bounded nonescaping stack slots with initialized bytes at offset zero on x86-64. |
+| Same file, `visitLoadInst`, `visitStoreInst` and `visitGetElementPtrInst` | Initialized bytes in bounded objects, indexed i32 loads, shared cells and pointer rebinding on x86-64. |
 | `lib/IR/Verifier.cpp`, `Verifier::visitPHINode`, `verifyDominatesUse` and `visitBinaryOperator` | Reject inconsistent edges, uses outside the defining region and mismatched widths. |
 
-The entry point is `i32 @probe(i32, i32)`. Values are 1 to 64 bits. A
+Behavioral and generated tests still call `i32 @probe(i32, i32)`.
+The optimizer runner uses `Program.decode` and `Machine.invoke` to call
+named functions and compare the declared width and all 1 to 128 result bits.
+A machine holds the globals, memory and ordered arguments to the fixture's
+`optimizer_observe` callback. Each input starts with fresh state. A
 1 MiB input limit, 32 functions, 64 blocks per function, 256 SSA slots,
 four arguments, a bounded call stack and an instruction budget keep failures
 finite. Unsupported syntax, invalid IR, undefined arithmetic and resource
@@ -36,8 +40,11 @@ exhaustion have separate errors. Poison, undef, flagged arithmetic, arbitrary
 pointer operations, atomics and floating point are outside the comparison.
 
 The [behavioral cases](../../test/behavioral/README.md) exercise the
-standalone IR-to-object path. The generated suite reads five integer functions
-from [optimizer_correctness.ll](../../test/opt/inputs/optimizer_correctness.ll)
-before and after `early-cse,instcombine,licm,sccp,globalopt` and `release-o3`.
+standalone IR-to-object path. The generated suite retains its five fold
+checks. The [optimizer suite](../../tools/internal_optimizer.zig) checks
+all 17 functions in [optimizer_correctness.ll](../../test/opt/inputs/optimizer_correctness.ll)
+before and after `early-cse,instcombine,licm,sccp,globalopt` and `release-o3`,
+including nine required folds. On a wrong answer it replays pass prefixes
+from the input and reports the first change it can attribute.
 The [external comparisons](../differential_testing.md) still cover the wider
 IR, Zig frontend, ABI and distribution contracts.

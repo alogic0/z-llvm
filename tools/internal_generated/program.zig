@@ -12,6 +12,9 @@ pub const Program = struct {
     family: Family,
     layers: u3 = 0b111,
     fault: bool = false,
+    // Reduction only. The original answer does not depend on how control
+    // flow is joined or whether the helper is inlined.
+    compact: bool = false,
 
     pub fn generate(seed: u32) Program {
         const families = [_]Family{ .signed, .carry, .split_low, .split_high, .stack_loop, .pressure, .narrow8, .narrow16 };
@@ -31,7 +34,17 @@ pub const Program = struct {
     }
 
     pub fn calls(self: Program) bool {
-        return self.family == .split_low or self.family == .split_high or self.family == .pressure;
+        return !self.compact and (self.family == .split_low or self.family == .split_high or self.family == .pressure);
+    }
+
+    pub fn functions(self: Program) []const []const u8 {
+        if (!self.calls()) return &.{"probe"};
+        if (self.family == .split_high) return &.{ "extract", "helper", "probe" };
+        return &.{ "helper", "probe" };
+    }
+
+    pub fn canCompact(self: Program) bool {
+        return self.calls() or self.family == .signed or self.family == .carry;
     }
 
     fn salt(self: Program) i32 {
@@ -117,14 +130,23 @@ pub const Program = struct {
                 try w.print("  %cond = icmp {s} i32 {s}, %y\n", .{ if (self.fault) "ult" else "slt", prior });
                 try w.writeAll("  br i1 %cond, label %less, label %other\nless:\n");
                 try w.print("  %mix = xor i32 {s}, {d}\n", .{ prior, key });
-                try w.writeAll("  %a = add i32 %mix, %y\n  br label %join\nother:\n");
+                try w.writeAll("  %a = add i32 %mix, %y\n");
+                try w.writeAll(if (self.compact) "  ret i32 %a\nother:\n" else "  br label %join\nother:\n");
                 try w.print("  %alt = xor i32 %y, {d}\n  %b = sub i32 %alt, {s}\n", .{ key, prior });
+                if (self.compact) {
+                    try w.writeAll("  ret i32 %b\n}\n");
+                    return text.toOwnedSlice();
+                }
                 try w.writeAll("  br label %join\njoin:\n  %result = phi i32 [ %a, %less ], [ %b, %other ]\n");
             },
             .carry => {
                 try w.print("  %sum = add i32 {s}, %y\n  %cond = icmp ult i32 %sum, {s}\n", .{ prior, prior });
-                try w.writeAll("  br i1 %cond, label %wrapped, label %plain\nwrapped:\n  br label %join\nplain:\n  br label %join\njoin:\n");
-                try w.print("  %mask = phi i32 [ {d}, %wrapped ], [ %y, %plain ]\n", .{key});
+                if (self.compact) {
+                    try w.print("  %mask = select i1 %cond, i32 {d}, i32 %y\n", .{key});
+                } else {
+                    try w.writeAll("  br i1 %cond, label %wrapped, label %plain\nwrapped:\n  br label %join\nplain:\n  br label %join\njoin:\n");
+                    try w.print("  %mask = phi i32 [ {d}, %wrapped ], [ %y, %plain ]\n", .{key});
+                }
                 try w.print("  %dx = xor i32 %sum, {s}\n", .{prior});
                 try w.writeAll(
                     \\  %dy = xor i32 %sum, %y
@@ -137,7 +159,9 @@ pub const Program = struct {
             },
             .split_low, .split_high => {
                 try w.print("  %word = add i32 {s}, {d}\n", .{ prior, key });
-                if (self.family == .split_low) {
+                if (self.compact) {
+                    try w.writeAll("  %hi = lshr i32 %word, 16\n  %lo = and i32 %word, 65535\n");
+                } else if (self.family == .split_low) {
                     try w.writeAll("  %hi = lshr i32 %word, 16\n  %lo = call i32 @helper(i32 %word)\n");
                 } else {
                     try w.writeAll("  %lo = and i32 %word, 65535\n  %hi = call i32 @helper(i32 %word)\n");
@@ -165,7 +189,11 @@ pub const Program = struct {
             },
             .pressure => {
                 for (0..self.lanes()) |i| try w.print("  %v{d} = add i32 {s}, {d}\n", .{ i, prior, i + 1 });
-                try w.writeAll("  %a0 = call i32 @helper(i32 %y)\n");
+                if (self.compact) {
+                    try w.print("  %a0 = xor i32 %y, {d}\n", .{key});
+                } else {
+                    try w.writeAll("  %a0 = call i32 @helper(i32 %y)\n");
+                }
                 for (0..self.lanes()) |i| try w.print("  %a{d} = xor i32 %a{d}, %v{d}\n", .{ i + 1, i, i });
                 try w.print("  ret i32 %a{d}\n}}\n", .{self.lanes()});
                 return text.toOwnedSlice();

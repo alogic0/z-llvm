@@ -141,7 +141,7 @@ const Suite = struct {
             try self.memory(name, family);
         }
         if (filter == null and self.selected_mode == null and
-            (self.programs != 35 or self.observations != 337212 or self.traps != 36 or self.faults != 19)) return error.IncompleteNativeCoverage;
+            (self.programs != 35 or self.observations != 337212 or self.traps != 36 or self.faults != 30)) return error.IncompleteNativeCoverage;
         try c.print("summary internal-native programs_ok={d} observations={d} checked_traps={d} fault_controls={d} fallback_functions=0\n", .{ self.programs, self.observations, self.traps, self.faults });
     }
 
@@ -460,13 +460,17 @@ const Suite = struct {
             const argv = variadicLink(driver, obj, exe);
             try self.runner.require(&argv, link, &self.env);
         } else if (std.mem.startsWith(u8, stem, "aligned_stack-")) {
-            const argv = stackLink(driver, obj, exe, false);
+            const argv = stackLink(driver, obj, exe, "-UCLOBBER_RBX");
             try self.runner.require(&argv, link, &self.env);
-            const broken = try self.file(stem, "-clobber.exe");
-            const negative = stackLink(driver, obj, broken, true);
-            try self.runner.require(&negative, try self.log(stem, "clobber-link"), &self.env);
-            try self.runner.observe(broken, &.{}, 71, "", try self.log(stem, "clobber-run"), &self.env);
-            self.faults += 1;
+            for ([_]S{ "CLOBBER_RBX", "CLOBBER_R12", "MISALIGN_STACK" }, [_]i64{ 71, 72, 73 }) |fault, status| {
+                const label = try c.fmt("{s}-{s}", .{ stem, fault });
+                const broken = try self.file(label, ".exe");
+                const negative = stackLink(driver, obj, broken, try c.fmt("-D{s}", .{fault}));
+                try self.runner.require(&negative, try self.log(label, "link"), &self.env);
+                try self.runner.observe(broken, &.{}, status, "", try self.log(label, "run"), &self.env);
+                try c.print("native-control case={s} fault={s} exit={d}\n", .{ stem, fault, status });
+                self.faults += 1;
+            }
         } else {
             try self.runner.require(&.{ "gcc", "-no-pie", "-Wl,-z,noexecstack", driver, obj, "-o", exe }, link, &self.env);
         }
@@ -492,8 +496,15 @@ const Suite = struct {
     fn objectControls(self: *Suite, path: S, driver: S) !void {
         const c = self.c;
         const bytes = try c.read(path);
-        try checkCalls(c.a, bytes);
+        const site = try checkCalls(c.a, bytes);
         const damaged = try c.a.dupe(u8, bytes);
+        for ([_]usize{ site.addend, site.opcode, site.al }, [_]anyerror{ error.InvalidCallRelocation, error.ExpectedDirectCall, error.InvalidVariadicVectorCount }) |offset, expected| {
+            damaged[offset] ^= 1;
+            try std.testing.expectError(expected, checkCalls(c.a, damaged));
+            damaged[offset] ^= 1;
+            try c.print("native-control case=variadic_integer offset={d} diagnostic={s}\n", .{ offset, @errorName(expected) });
+            self.faults += 1;
+        }
         damaged[18] = 0; // EM_NONE in place of EM_X86_64.
         try std.testing.expectError(error.ExpectedX8664Relocatable, checkCalls(c.a, damaged));
         const renamed = try std.mem.replaceOwned(u8, c.a, bytes, "zllvm_varargs_two\x00", "zllvm_varargs_bad\x00");
@@ -555,12 +566,13 @@ fn variadicLink(driver: S, object: S, exe: S) [8]S {
     return .{ "gcc", "-no-pie", "-Wl,-z,noexecstack", driver, abi_root ++ "variadic_integer_shim.S", object, "-o", exe };
 }
 
-fn stackLink(driver: S, object: S, exe: S, clobber: bool) [16]S {
+fn stackLink(driver: S, object: S, exe: S, flag: S) [17]S {
     return .{
-        "gcc",                           "-no-pie",                       "-Wl,-z,noexecstack",                              "-Wl,--gc-sections",
-        "-Wl,--wrap=aligned_stack_32",   "-Wl,--wrap=aligned_stack_64",   "-Wl,--wrap=aligned_stack_128",                    "-Wl,--wrap=aligned_stack_256",
-        "-Wl,--wrap=aligned_stack_1024", "-Wl,--wrap=aligned_stack_4096", if (clobber) "-DCLOBBER_RBX" else "-UCLOBBER_RBX", "test/internal_native/stack_caller.S",
-        driver,                          object,                          "-o",                                              exe,
+        "gcc",                                 "-no-pie",                       "-Wl,-z,noexecstack",            "-Wl,--gc-sections",
+        "-Wl,--wrap=aligned_stack_32",         "-Wl,--wrap=aligned_stack_64",   "-Wl,--wrap=aligned_stack_128",  "-Wl,--wrap=aligned_stack_256",
+        "-Wl,--wrap=aligned_stack_1024",       "-Wl,--wrap=aligned_stack_4096", "-Wl,--wrap=aligned_stack_fill", flag,
+        "test/internal_native/stack_caller.S", driver,                          object,                          "-o",
+        exe,
     };
 }
 
@@ -581,8 +593,30 @@ fn checkFunctions(contract: u.Value, functions: []const S) !void {
     }
 }
 
-fn checkCalls(a: std.mem.Allocator, bytes: S) !void {
+const CallSite = struct { opcode: usize, al: usize, addend: usize };
+
+fn checkCalls(a: std.mem.Allocator, bytes: S) !CallSite {
     const contract = try elf.parse(a, bytes);
+    const file: elf.Elf = .{ .data = bytes };
+    const sections = try elf.sections(a, file);
+    const names = try file.payload(sections[try file.read(u16, 62)]);
+    var code: ?elf.Section = null;
+    var relocations: ?elf.Section = null;
+    for (sections) |section| {
+        const name = try elf.string(names, section.name);
+        if (eq(name, ".text")) {
+            if (code != null or section.kind != 1) return error.InvalidText;
+            code = section;
+        } else if (eq(name, ".rela.text")) {
+            if (relocations != null or section.kind != 4) return error.InvalidCallRelocation;
+            relocations = section;
+        }
+    }
+    const text = code orelse return error.InvalidText;
+    const body = try file.payload(text);
+    const rela = relocations orelse return error.MissingCallRelocation;
+    if (sections[rela.info].offset != text.offset) return error.InvalidCallRelocation;
+    var site: ?CallSite = null;
     const targets = [_]S{ "zllvm_varargs_one", "zllvm_varargs_two", "zllvm_alloc", "free" };
     var counts: [targets.len]usize = @splat(0);
     for (try u.json.array(try u.get(contract, "relocations"))) |rel| {
@@ -590,14 +624,31 @@ fn checkCalls(a: std.mem.Allocator, bytes: S) !void {
         if (!u.json.is(fields[0], ".text")) continue;
         // R_X86_64_PLT32 relative to the end of a four-byte displacement.
         if (fields[2].integer != 4 or fields[4].integer != -4) return error.InvalidCallRelocation;
+        const at = std.math.cast(usize, try u.json.integer(fields[1])) orelse return error.InvalidCallRelocation;
+        if (at < 1 or at > body.len or body.len - at < 4) return error.InvalidCallRelocation;
+        if (body[at - 1] != 0xe8) return error.ExpectedDirectCall;
         for (targets, 0..) |target, i| {
             if (u.json.is(fields[3], target)) {
+                // This fixture emits mov $0,%eax immediately before the two
+                // integer-only variadic calls. Check all their call sites.
+                if (i < 2) {
+                    if (at < 6 or !eq(body[at - 6 .. at - 1], "\xb8\x00\x00\x00\x00")) return error.InvalidVariadicVectorCount;
+                    if (site == null) {
+                        var entry = rela.offset;
+                        while (entry < rela.offset + rela.size) : (entry += 24) {
+                            if (try file.read(u64, entry) != at) continue;
+                            site = .{ .opcode = text.offset + at - 1, .al = text.offset + at - 5, .addend = entry + 16 };
+                            break;
+                        } else return error.InvalidCallRelocation;
+                    }
+                }
                 counts[i] += 1;
                 break;
             }
         } else return error.InvalidCallTarget;
     }
     if (!std.mem.eql(usize, &counts, &.{ 3, 1, 2, 2 })) return error.MissingCallRelocation;
+    return site orelse error.MissingCallRelocation;
 }
 
 fn memoryResult(family: Memory, stdout: S) !u64 {

@@ -23,6 +23,8 @@ __wrap_aligned_stack_\alignment:
         call __real_aligned_stack_\alignment
 #ifdef CLOBBER_RBX
         xorq %rbx, %rbx
+#elif defined(CLOBBER_R12)
+        xorq %r12, %r12
 #endif
         POSTCHECK u64
         .endm
@@ -34,11 +36,32 @@ __wrap_aligned_stack_\alignment:
         CHECK_STACK 4096
 
 .Lfailed:
-        /* Reserve exit 71 for an isolated RBX clobber. */
+        /* Distinguish the two isolated clobbers from other ABI errors. */
         movl $71, %edi
         cmpq $1, %rax
         je .Lexit
         incl %edi
+        cmpq $4, %rax
+        je .Lexit
+        movl $74, %edi
 .Lexit:
         call _exit@PLT
         ud2
+
+        /* Check the actual incoming stack before the C prologue. */
+        .globl __wrap_aligned_stack_fill
+        .type __wrap_aligned_stack_fill,@function
+__wrap_aligned_stack_fill:
+#ifdef MISALIGN_STACK
+        subq $8, %rsp
+#endif
+        movq %rsp, %r11
+        andl $15, %r11d
+        cmpl $8, %r11d
+        jne .Lmisaligned
+        jmp __real_aligned_stack_fill
+.Lmisaligned:
+        andq $-16, %rsp
+        movl $73, %edi
+        jmp .Lexit
+        .size __wrap_aligned_stack_fill,.-__wrap_aligned_stack_fill

@@ -5,7 +5,9 @@ const common = @import("tool_common.zig");
 const workspace = @import("internal_workspace.zig");
 const ir = @import("internal_ir.zig");
 const process = @import("vendor/process/src/root.zig");
+const files = @import("vendor/test_support/src/files.zig");
 const model = @import("internal_generated/program.zig");
+const report = @import("internal_generated/report.zig");
 const inputs = @import("internal_generated/driver.zig").inputs;
 const Program = model.Program;
 const S = []const u8;
@@ -15,6 +17,7 @@ const eq = std.mem.eql;
 const Options = struct {
     seed: u32 = 0,
     count: u32 = 8,
+    report_path: ?S = null,
 
     fn parse(args: []const S) !Options {
         var options = Options{};
@@ -30,9 +33,52 @@ const Options = struct {
                 options.count = try std.fmt.parseInt(u32, args[i + 1], 10);
                 if (options.count == 0 or options.count > 256) return error.InvalidCount;
                 count_set = true;
+            } else if (eq(u8, args[i], "--report") and options.report_path == null) {
+                const path = args[i + 1];
+                if (path.len == 0 or std.mem.startsWith(u8, path, "--")) return error.InvalidArgument;
+                options.report_path = path;
             } else return error.InvalidArgument;
         }
         return options;
+    }
+};
+
+fn sha256(text: S) [64]u8 {
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(text, &hash, .{});
+    return std.fmt.bytesToHex(hash, .lower);
+}
+
+const Progress = struct {
+    stage: S = "generation",
+    digest: ?[64]u8 = null,
+};
+
+// Count actual decoded instructions in the two input modules. A shorter
+// spelling or a later optimization cannot satisfy the reduction control.
+const Structure = struct {
+    blocks: usize,
+    branches: usize = 0,
+    phis: usize = 0,
+    calls: usize = 0,
+
+    fn measure(a: std.mem.Allocator, source: S) !Structure {
+        var module = try ir.Program.parse(a, source);
+        defer module.deinit();
+        var result = Structure{ .blocks = module.functions[module.probe].blocks.items.len };
+        for (module.functions) |function| for (function.blocks.items) |block| {
+            for (block.instructions.items) |ins| switch (ins.kind) {
+                .jump => result.branches += 1,
+                .phi => result.phis += 1,
+                .call => result.calls += 1,
+                else => {},
+            };
+        };
+        return result;
+    }
+
+    fn smaller(self: Structure, before: Structure) bool {
+        return self.branches < before.branches or self.phis < before.phis or self.calls < before.calls;
     }
 };
 
@@ -144,6 +190,29 @@ const Runner = struct {
     owners: S,
     evidence: S,
     out: *std.Io.Writer,
+    progress: ?*Progress = null,
+
+    fn prepare(init: std.process.Init, temp: common.TempDir, zllvm: S, out: *std.Io.Writer) !Runner {
+        const arena = init.arena.allocator();
+        return .{
+            .init = init,
+            .zllvm = zllvm,
+            .source = try temp.join(arena, "input.ll"),
+            .optimized = try temp.join(arena, "optimized.ll"),
+            .object = try temp.join(arena, "candidate.o"),
+            .executable = try temp.join(arena, "probe"),
+            .owners = try temp.join(arena, "owners.tsv"),
+            .evidence = if (init.environ_map.get("ZLLVM_RUN_ROOT")) |root|
+                try std.fs.path.join(arena, &.{ root, std.fs.path.basename(temp.path) })
+            else
+                temp.path,
+            .out = out,
+        };
+    }
+
+    fn at(self: Runner, stage: S) void {
+        if (self.progress) |p| p.stage = stage;
+    }
 
     fn command(self: Runner, stage: S, argv: []const S, rejection: ?struct { code: u8, diagnostic: S }) ![]u8 {
         const result = process.run(self.init.gpa, self.init.io, .{
@@ -164,6 +233,16 @@ const Runner = struct {
             result.success() and result.stderr.len == 0;
         if (!ok) {
             std.debug.print("generated-failure stage={s} outcome={s} termination={any} stderr={s}\n", .{ stage, @tagName(result.outcome), result.term, result.stderr });
+            switch (result.outcome) {
+                .timed_out => return error.CommandTimedOut,
+                .canceled => return error.CommandCanceled,
+                .output_limit => return error.CommandOutputLimit,
+                .completed => {},
+            }
+            if (result.term != .exited) return error.CommandCrashed;
+            if (rejection != null) return error.ChangedRejection;
+            if (result.term.exited != 0 and std.mem.indexOf(u8, result.stderr, "Unsupported") != null)
+                return error.LostSupport;
             return error.UnexpectedCommandResult;
         }
         return result.stdout;
@@ -236,12 +315,14 @@ const Runner = struct {
         return count;
     }
 
-    fn linkRun(self: Runner, driver: S) ![]u8 {
+    fn linkRun(self: Runner, driver: S, optimized: bool) ![]u8 {
+        self.at(if (optimized) "optimized_link" else "link");
         const a = self.init.gpa;
         const emit_arg = try std.fmt.allocPrint(a, "-femit-bin={s}", .{self.executable});
         defer a.free(emit_arg);
         const linked = try self.command("link", &.{ "zig", "build-exe", driver, self.object, "-O", "Debug", "-fno-llvm", "-fno-lld", "-fstrip", emit_arg }, null);
         defer a.free(linked);
+        self.at(if (optimized) "optimized_execution" else "execution");
         return self.command("execution", &.{self.executable}, null);
     }
 
@@ -249,7 +330,9 @@ const Runner = struct {
         const a = self.init.gpa;
         const expected = expectedFor(spec);
         try std.Io.Dir.cwd().writeFile(self.init.io, .{ .sub_path = self.source, .data = source });
+        self.at("verification");
         try self.verify(self.source);
+        self.at("interpretation");
         const answers = interpret(a, source) catch |err| {
             std.debug.print("generated-failure stage=model seed={} family={s} diagnostic={s}\n", .{ spec.seed, @tagName(spec.family), @errorName(err) });
             return err;
@@ -259,23 +342,24 @@ const Runner = struct {
                 if (value != expected[i]) return .{ .stage = .interpretation, .row = i, .expected = expected[i], .actual = value };
             }
         }
-        const functions: []const S = switch (spec.family) {
-            .split_high => &.{ "extract", "helper", "probe" },
-            .split_low, .pressure => &.{ "helper", "probe" },
-            else => &.{"probe"},
-        };
+        const functions = spec.functions();
+        self.at("object");
         const owner = try self.emit(self.source, functions);
+        self.at("assembly");
         const saved = if (spec.calls()) try self.checkCall(spec.family) else 0;
         const driver = "tools/internal_generated/driver.zig";
-        const transcript = try self.linkRun(driver);
+        const transcript = try self.linkRun(driver, false);
         defer a.free(transcript);
         if (try compare(transcript, expected, answers, spec.fault)) |mismatch| return mismatch;
         if (spec.fault) return error.MutationUndetected;
 
+        self.at("optimization");
         const optimized = try self.command("optimization", &.{ self.zllvm, "--passes=release-o3", self.source }, null);
         defer a.free(optimized);
         try std.Io.Dir.cwd().writeFile(self.init.io, .{ .sub_path = self.optimized, .data = optimized });
+        self.at("optimized_verification");
         try self.verify(self.optimized);
+        self.at("optimizer");
         const after = interpret(a, optimized) catch |err| {
             std.debug.print("generated-failure stage=model passes=release-o3 seed={} family={s} diagnostic={s}\n", .{ spec.seed, @tagName(spec.family), @errorName(err) });
             return err;
@@ -283,8 +367,9 @@ const Runner = struct {
         for (after, 0..) |value, i| {
             if (value != expected[i]) return .{ .stage = .optimizer, .row = i, .expected = expected[i], .actual = value };
         }
+        self.at("optimized_object");
         const optimized_owner = try self.emit(self.optimized, functions);
-        const second = try self.linkRun(driver);
+        const second = try self.linkRun(driver, true);
         defer a.free(second);
         if (try compare(second, expected, after, false)) |mismatch| {
             var result = mismatch;
@@ -292,10 +377,13 @@ const Runner = struct {
             return result;
         }
         if (!replay) {
-            var digest: [32]u8 = undefined;
-            std.crypto.hash.sha2.Sha256.hash(transcript, &digest, .{});
-            try self.out.print("generated-row seed={} family={s} stage=execution mode=Debug passes=direct,release-o3 owner={s} optimized_owner={s} saved_slots={} inputs={} exit=0 output_sha256={s}\n", .{
-                spec.seed, @tagName(spec.family), @tagName(owner), @tagName(optimized_owner), saved, inputs.len, std.fmt.bytesToHex(digest, .lower),
+            if (spec.fixture()) |path| {
+                try self.out.print("generated-historical fixture={s}", .{path});
+            } else {
+                try self.out.print("generated-row seed={}", .{spec.seed});
+            }
+            try self.out.print(" family={s} stage=execution mode=Debug passes=direct,release-o3 owner={s} optimized_owner={s} saved_slots={} inputs={} exit=0 ir_sha256={s} optimized_ir_sha256={s} output_sha256={s}\n", .{
+                @tagName(spec.family), @tagName(owner), @tagName(optimized_owner), saved, inputs.len, sha256(source), sha256(optimized), sha256(transcript),
             });
             try self.out.flush();
         }
@@ -311,25 +399,63 @@ const Runner = struct {
         try file.writeStreamingAll(self.init.io, source);
     }
 
-    /// Search reversible instruction layers in order of increasing size. Only
-    /// a replay at the same stage and first differing input with the same answer
-    /// can replace the original. A failed subprocess cannot pass this test.
-    fn reduce(self: Runner, spec: Program, original: S, failure: Mismatch) !usize {
+    // Give the second replay an unused directory, separate objects and two
+    // empty Zig caches. Keep its lifetime within the original workspace.
+    fn coldReplay(self: Runner, spec: Program, source: S, failure: Mismatch) !void {
+        const a = self.init.arena.allocator();
+        const temp = common.TempDir{ .path = try std.fs.path.join(a, &.{ std.fs.path.dirname(self.source).?, "replay" }) };
+        try std.Io.Dir.cwd().createDir(self.init.io, temp.path, .default_dir);
+        var env = try self.init.environ_map.clone(self.init.gpa);
+        defer env.deinit();
+        try env.put("ZIG_LOCAL_CACHE_DIR", try temp.join(a, "local-cache"));
+        try env.put("ZIG_GLOBAL_CACHE_DIR", try temp.join(a, "global-cache"));
+        var init = self.init;
+        init.environ_map = &env;
+        const cold = try Runner.prepare(init, temp, self.zllvm, self.out);
+        const observed = try cold.run(spec, source, true) orelse return error.MismatchLost;
+        if (!std.meta.eql(observed, failure)) return error.ChangedMismatch;
+        const pair = inputs[failure.row];
+        try self.out.print("generated-replay origin={s} caches=empty ir_sha256={s} stage={s} row={} x={} y={} expected={} actual={}\n", .{
+            if (spec.fault) "control" else "generated", sha256(source), @tagName(failure.stage), failure.row, pair.x, pair.y, failure.expected, failure.actual,
+        });
+        try self.out.flush();
+    }
+
+    /// Reduce control flow and inline helpers before trying layer removal
+    /// alone. Search only subsets of the original layers. Failed subprocesses
+    /// and partial transcripts cannot stand in for a reproduced mismatch.
+    fn reduce(self: Runner, spec: Program, original: S, failure: Mismatch) !bool {
+        if (spec.fixture() != null) return false;
         const a = self.init.gpa;
-        if (spec.fixture() == null) {
-            for ([_]u3{ 0, 1, 2, 4, 3, 5, 6 }) |layers| {
+        const before = try Structure.measure(a, original);
+        var replay = self;
+        replay.progress = null;
+        for ([_]bool{ true, false }) |compact| {
+            if (compact and !spec.canCompact()) continue;
+            for ([_]u3{ 0, 1, 2, 4, 3, 5, 6, 7 }) |layers| {
+                if (layers & spec.layers != layers or (!compact and layers == spec.layers)) continue;
                 var smaller = spec;
                 smaller.layers = layers;
+                smaller.compact = compact;
                 const candidate = try smaller.render(a);
                 defer a.free(candidate);
                 if (candidate.len >= original.len) continue;
-                const mismatch = try self.run(smaller, candidate, true) orelse continue;
+                const after = try Structure.measure(a, candidate);
+                if (compact and !after.smaller(before)) return error.MissingStructuralReduction;
+                if (spec.fault and (spec.layers != 0 or before.blocks < 2 or after.blocks < 2 or !after.smaller(before)))
+                    return error.InvalidReductionControl;
+                const mismatch = try replay.run(smaller, candidate, true) orelse continue;
                 if (!std.meta.eql(mismatch, failure)) continue;
-                try self.save(if (spec.fault) "generated-control-reduced.ll" else "generated-reduced.ll", candidate);
-                return candidate.len;
+                try replay.coldReplay(smaller, candidate, failure);
+                if (!spec.fault) try self.save("generated-reduced.ll", candidate);
+                try self.out.print("generated-reduction origin={s} original_bytes={} reduced_bytes={} blocks={}->{} branches={}->{} phis={}->{} calls={}->{}\n", .{
+                    if (spec.fault) "control" else "generated", original.len, candidate.len, before.blocks, after.blocks, before.branches, after.branches, before.phis, after.phis, before.calls, after.calls,
+                });
+                try self.out.flush();
+                return true;
             }
         }
-        return original.len;
+        return false;
     }
 
     fn check(self: Runner, spec: Program) !void {
@@ -339,8 +465,13 @@ const Runner = struct {
         else
             try spec.render(a);
         defer a.free(source);
-        errdefer std.debug.print("generated-case seed={} family={s} source={s}\n", .{ spec.seed, @tagName(spec.family), self.source });
-        const mismatch = try self.run(spec, source, spec.fault) orelse {
+        if (self.progress) |p| p.digest = sha256(source);
+        errdefer std.debug.print("generated-case origin={s} family={s} source={s}\n", .{ if (spec.fault) "control" else if (spec.fixture() != null) "historical" else "generated", @tagName(spec.family), self.source });
+        const result = self.run(spec, source, spec.fault) catch |err| {
+            if (self.progress != null) try self.save("generated-failing.ll", source);
+            return err;
+        };
+        const mismatch = result orelse {
             if (spec.fault) return error.MutationUndetected;
             return;
         };
@@ -349,13 +480,73 @@ const Runner = struct {
             if (mismatch.stage != .execution or mismatch.row != 0 or mismatch.expected != -1013904223 or mismatch.actual != 1013904223)
                 return error.WrongWitness;
         } else {
-            std.debug.print("generated-mismatch seed={} stage={s} x={} y={} expected={} actual={}\n", .{ spec.seed, @tagName(mismatch.stage), pair.x, pair.y, mismatch.expected, mismatch.actual });
+            std.debug.print("generated-mismatch origin={s} family={s} stage={s} row={} x={} y={} expected={} actual={}\n", .{ if (spec.fixture() != null) "historical" else "generated", @tagName(spec.family), @tagName(mismatch.stage), mismatch.row, pair.x, pair.y, mismatch.expected, mismatch.actual });
             try self.save("generated-failing.ll", source);
         }
         const reduced = try self.reduce(spec, source, mismatch);
         if (!spec.fault) return error.GeneratedMismatch;
-        if (reduced >= source.len) return error.NoReduction;
-        try self.out.print("generated-control signed-as-unsigned x={} y={} expected={} actual={} original_bytes={} reduced_bytes={} stage=execution\n", .{ pair.x, pair.y, mismatch.expected, mismatch.actual, source.len, reduced });
+        if (!reduced) return error.NoReduction;
+        try self.out.print("generated-control signed-as-unsigned x={} y={} expected={} actual={} stage=execution neutral_pairs=0\n", .{ pair.x, pair.y, mismatch.expected, mismatch.actual });
+    }
+
+    // Only this path can publish a seed. Historical fixtures, the fault
+    // control and its replays do not contribute to the requested range.
+    fn generated(self: Runner, seed: u32, journal: report.Journal) ![64]u8 {
+        const spec = Program.generate(seed);
+        const family = @tagName(spec.family);
+        try journal.record(.{ .seed_start = .{ .seed = seed, .family = family } });
+        var progress = Progress{};
+        var active = self;
+        active.progress = &progress;
+        active.check(spec) catch |err| {
+            std.debug.print("generated-failure seed={} family={s} stage={s} diagnostic={s} replay='zig build test-generated-internal -- --seed {} --count 1'\n", .{
+                seed, family, progress.stage, @errorName(err), seed,
+            });
+            try journal.record(.{ .seed_end = .{
+                .seed = seed,
+                .family = family,
+                .status = .failed,
+                .stage = progress.stage,
+                .ir_sha256 = if (progress.digest) |*hash| hash else null,
+                .diagnostic = @errorName(err),
+            } });
+            return err;
+        };
+        const hash = progress.digest.?;
+        try journal.record(.{ .seed_end = .{
+            .seed = seed,
+            .family = family,
+            .status = .passed,
+            .stage = progress.stage,
+            .ir_sha256 = &hash,
+            .diagnostic = null,
+        } });
+        return hash;
+    }
+
+    fn suite(self: Runner, options: Options, journal: report.Journal) !void {
+        try self.inventory();
+        try self.optimizerRegressions();
+        var digests = std.AutoHashMap([64]u8, u32).init(self.init.gpa);
+        defer digests.deinit();
+        for (0..options.count) |i| {
+            const seed = options.seed +% @as(u32, @intCast(i));
+            const digest = try self.generated(seed, journal);
+            const entry = try digests.getOrPut(digest);
+            if (entry.found_existing) {
+                try self.out.print("generated-duplicate seed={} first_seed={} ir_sha256={s}\n", .{ seed, entry.value_ptr.*, digest });
+            } else entry.value_ptr.* = seed;
+        }
+        try self.check(Program.retained(.alias));
+        try self.check(Program.retained(.sext));
+        var bad = Program.generate(0);
+        bad.layers = 0;
+        bad.fault = true;
+        try self.check(bad);
+        try self.out.print("summary generated-internal seed={} generated={} historical_executed=2 zig_samples_executed=1 programs_executed={} direct_observations={} release_o3_observations={} gap_groups=3 affected_c_functions=4 mutation_reduced=1 fallback_functions=0 local_fail=0 distinct_ir={} repeated_ir={}\n", .{
+            options.seed, options.count, options.count + 3, (options.count + 2) * inputs.len + 5, (options.count + 2) * inputs.len, digests.count(), options.count - digests.count(),
+        });
+        try self.out.flush();
     }
 
     fn inventory(self: Runner) !void {
@@ -377,7 +568,7 @@ const Runner = struct {
         const zig_sample = "test/zig/captured/tiny_scalar.ReleaseFast.x86_64.ll";
         try self.verify(zig_sample);
         const owner = try self.emit(zig_sample, &.{ "tiny_scalar.add", "tiny_scalar.sideEffectFree" });
-        const transcript = try self.linkRun("tools/internal_generated/tiny_scalar.zig");
+        const transcript = try self.linkRun("tools/internal_generated/tiny_scalar.zig", false);
         defer a.free(transcript);
         if (!eq(u8, transcript, "0\n42\n-1\n2147483647\n-2147483648\n")) return error.TinyScalarMismatch;
         try self.out.print("generated-sample origin=zig fixture={s} stage=execution functions=2 owner={s} executed=1 observations=5\n", .{ zig_sample, @tagName(owner) });
@@ -419,43 +610,82 @@ pub fn main(init: std.process.Init) !void {
     };
     var buffer: [4096]u8 = undefined;
     var stream = std.Io.File.stdout().writerStreaming(init.io, &buffer);
-    const runner = Runner{
-        .init = init,
-        .zllvm = zllvm,
-        .source = try temp.join(arena, "input.ll"),
-        .optimized = try temp.join(arena, "optimized.ll"),
-        .object = try temp.join(arena, "candidate.o"),
-        .executable = try temp.join(arena, "probe"),
-        .owners = try temp.join(arena, "owners.tsv"),
-        .evidence = if (init.environ_map.get("ZLLVM_RUN_ROOT")) |root|
-            try std.fs.path.join(arena, &.{ root, std.fs.path.basename(temp.path) })
-        else
-            temp.path,
-        .out = &stream.interface,
+    const runner = try Runner.prepare(init, temp, zllvm, &stream.interface);
+    const report_path = options.report_path orelse blk: {
+        try std.Io.Dir.cwd().createDirPath(init.io, runner.evidence);
+        break :blk try std.fs.path.join(arena, &.{ runner.evidence, "generated.ndjson" });
     };
-    try runner.inventory();
-    try runner.optimizerRegressions();
-    for (0..options.count) |i| try runner.check(Program.generate(options.seed +% @as(u32, @intCast(i))));
-    try runner.check(Program.retained(.alias));
-    try runner.check(Program.retained(.sext));
-    var bad = Program.generate(0);
-    bad.fault = true;
-    try runner.check(bad);
-    try runner.out.print("summary generated-internal seed={} generated={} historical_executed=2 zig_samples_executed=1 programs_executed={} direct_observations={} release_o3_observations={} gap_groups=3 affected_c_functions=4 mutation_reduced=1 fallback_functions=0 local_fail=0\n", .{
-        options.seed, options.count, options.count + 3, (options.count + 2) * inputs.len + 5, (options.count + 2) * inputs.len,
+    const journal = try report.Journal.create(init.io, report_path);
+    defer journal.close();
+    try journal.record(.{ .run_start = .{ .seed = options.seed, .count = options.count } });
+    const revision = init.environ_map.get("GITHUB_SHA") orelse init.environ_map.get("ZLLVM_REVISION") orelse "unrecorded";
+    try runner.out.print("generated-run revision={s} provider_sha256={s} zig={s} target=x86_64-linux-gnu replay='zig build test-generated-internal -- --seed {d} --count {d}'\n", .{
+        revision, std.fmt.bytesToHex(try files.sha256(init.io, zllvm), .lower), @import("builtin").zig_version_string, options.seed, options.count,
     });
-    try runner.out.flush();
+    if (options.report_path != null or init.environ_map.get("ZLLVM_RUN_ROOT") != null) {
+        try runner.out.print("generated-report path={s}\n", .{report_path});
+        try runner.out.flush();
+    }
+    runner.suite(options, journal) catch |err| {
+        try journal.record(.{ .run_end = .{ .seed = options.seed, .count = options.count, .status = .failed } });
+        return err;
+    };
+    try journal.record(.{ .run_end = .{ .seed = options.seed, .count = options.count, .status = .passed } });
     success = true;
 }
 
 test "seed and count are bounded, unambiguous and replayable" {
-    const options = try Options.parse(&.{ "--seed", "0xffffffff", "--count", "4" });
+    const options = try Options.parse(&.{ "--seed", "0xffffffff", "--count", "4", "--report", "range.ndjson" });
     try std.testing.expectEqual(std.math.maxInt(u32), options.seed);
     try std.testing.expectEqual(4, options.count);
+    try std.testing.expectEqualStrings("range.ndjson", options.report_path.?);
+    try std.testing.expectError(error.InvalidArgument, Options.parse(&.{ "--report", "one", "--report", "two" }));
+    try std.testing.expectError(error.InvalidArgument, Options.parse(&.{ "--report", "--count" }));
     try std.testing.expectError(error.InvalidArgument, Options.parse(&.{ "--seed", "7", "--seed", "7" }));
     try std.testing.expectError(error.MissingArgument, Options.parse(&.{"--seed"}));
     try std.testing.expectError(error.InvalidCount, Options.parse(&.{ "--count", "0" }));
     try std.testing.expectError(error.InvalidCount, Options.parse(&.{ "--count", "257" }));
+}
+
+test "structural reductions preserve answers without neutral pairs" {
+    const a = std.testing.allocator;
+    for ([_]u32{ 0, 1, 2, 3, 5, 0xfffffff8 }) |seed| {
+        var spec = Program.generate(seed);
+        spec.layers = 0;
+        const original = try spec.render(a);
+        defer a.free(original);
+        const before = try Structure.measure(a, original);
+        const expected = expectedFor(spec);
+        try std.testing.expect(spec.canCompact());
+        spec.compact = true;
+        const reduced = try spec.render(a);
+        defer a.free(reduced);
+        const after = try Structure.measure(a, reduced);
+        try std.testing.expect(reduced.len < original.len and after.smaller(before));
+        try std.testing.expectEqualSlices(i32, &expected, &try interpret(a, reduced));
+        try std.testing.expectEqual(1, spec.functions().len);
+        if (before.calls != 0) try std.testing.expectEqual(0, after.calls);
+        if (before.phis != 0) try std.testing.expectEqual(0, after.phis);
+    }
+}
+
+test "removing neutral pairs alone cannot satisfy the structural control" {
+    const a = std.testing.allocator;
+    var spec = Program.generate(0);
+    spec.fault = true;
+    const original = try spec.render(a);
+    defer a.free(original);
+    spec.layers = 0;
+    const plain = try spec.render(a);
+    defer a.free(plain);
+    const before = try Structure.measure(a, plain);
+    try std.testing.expect(!before.smaller(try Structure.measure(a, original)));
+    spec.compact = true;
+    const reduced = try spec.render(a);
+    defer a.free(reduced);
+    const after = try Structure.measure(a, reduced);
+    try std.testing.expect(after.blocks >= 2 and after.branches < before.branches and after.phis < before.phis);
+    try std.testing.expectEqualSlices(i32, &try interpret(a, plain), &try interpret(a, reduced));
 }
 
 test "all typed families reproduce across edge inputs and reduced layers" {

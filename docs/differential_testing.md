@@ -28,14 +28,17 @@ fresh/cached infrastructure pair remains separate evidence.
 ## Independent executable checks
 
 Use `zig build test-internal -j2` on Linux x86-64. The controller checks
-answers outside the program under test. Unit tests, generated tests and
-behavioral checks run with Zig 0.17.0 and `env` on PATH. The native suite
-also needs GCC, GNU binutils, development headers and libc for C and assembly
-drivers. It rejects a GCC alias that identifies itself as Clang.
+answers outside the program under test. Unit, generated, behavioral and
+integer optimizer checks run with Zig 0.17.0 and `env` on PATH. The floating
+and native ABI suites also need GCC, GNU binutils, development headers,
+libm and libc for C and assembly drivers. Both reject Clang posing as GCC.
 
 | Command | What a passing run establishes |
 | --- | --- |
 | `zig build test-internal-unit` | Boundary answers, exhaustive four-bit arithmetic, invalid SSA and memory, resource limits, replay, transcript and reduction checks. |
+| `zig build test-optimizer-internal` | The original module and two optimized versions agree on all 34 original invocations per version. The interpreter checks nine folds, full-width results, calls and memory, six extra checks, 19 fault controls and a pass-prefix diagnostic. |
+| `zig build test-optimizer-native` | Native Zig callers check ordered arguments and a rebound global pointer in the two relevant functions extracted after each transformation. The local selector cannot yet emit the entire module because of the indexed load in `licm_load`. |
+| `zig build test-floating-internal` | Four cancellation pipelines each pass 5,120 harness observations, 20 extra observations and four exact fault diagnostics. Three accepted release pipelines check extended negation, conversions, fused and separately rounded results. |
 | `zig build test-behavioral-internal` | All eight cases agree with independent models and the [bounded interpreter](ir/README.md#independent-integer-interpreter) before and after `release-o3`. Direct and optimized objects each run 6,528 original inputs and six extra witnesses across three harness modes. |
 | `zig build test-generated-internal` | Eight seeded programs and two historical rejections each execute 48 input pairs per route. Five more direct calls check the captured Zig alias. The C inventory and injected scalable vector must fail at their recorded stages. |
 | `zig build test-native-internal` | Memory, checked calls, variadic arguments, narrow and wide values, checked multiplication, stack alignment, ELF definitions and call relocations pass their own drivers and fault controls. |
@@ -47,8 +50,9 @@ instruction pairs and register pressure. Every generated row records the
 input count, pipeline names, ownership, stack slots saved across a
 call, process status and a digest of the ordered results. The signed-comparison
 control must shrink while retaining the first differing input, failure stage
-and both values. The reducer removes neutral pairs in generated programs.
-Historical fixtures are kept intact.
+and both values. The reducer removes neutral pairs, simplifies branches
+and PHIs or inlines calls, then replays the smaller program with empty
+caches. Historical fixtures are kept intact.
 
 The optional `zig build test-behavioral-internal -- --audit` builds Clang 22
 references and runs the original harness on them and on the same faulty
@@ -106,6 +110,56 @@ and scratch products. Diagnose it before releasing the workspace. Standalone
 runs use unique directories under `tmp/` and remove them only on success.
 The [implementation plan](plans/2026-12-12-independent-compiler-validation.md)
 tracks remaining external comparisons and the qualification boundary.
+
+## Optimizer audit and nightly runs
+
+For weekly comparison on an integration host, save each independent run's
+stdout separately. The following commands use the managed evidence root.
+The last command requires Clang and `opt` 22. It rejects incomplete logs,
+duplicate entries and changed input or optimized IR digests.
+
+```sh
+set -e
+zig build test-optimizer-internal > "$ZLLVM_RUN_ROOT/integer.log"
+zig build test-floating-internal > "$ZLLVM_RUN_ROOT/floating.log"
+zig build test-optimizer-native -- --audit \
+  --integer-log "$ZLLVM_RUN_ROOT/integer.log" --floating-log "$ZLLVM_RUN_ROOT/floating.log"
+```
+
+The audit runs the unchanged C harness and the additional Zig caller on
+the same full integer objects. Swapping the observer arguments and storing
+directly to the original cell escape the C checks on all three versions.
+The caller must observe the exact wrong arguments and memory. The floating
+audit repeats the four cancellation pipelines, three extended negation
+pipelines and original Clang references, including all cancellation fault
+controls. Supply a `--case cancellation` log to pair just that floating
+fixture. Keep `zig build optimizer-correctness`
+for the complete external suite.
+
+Select a floating family with `-- --case cancellation`, `extended_fneg`,
+`conversions` or `fma`. The separate challenge
+`zig build test-floating-internal -- --case frozen_fma` currently **fails**.
+The frozen compiler-rt module returns NaN for 2⁻⁶⁰⁰ × 2⁻⁶⁰⁰ + 1 with
+both backends. The independent answer is 1. The default intrinsic tests
+include this input. The [plan](plans/2026-12-12-independent-optimizer-validation.md)
+records the investigation and the boundary of this result.
+
+The [nightly workflow](../.github/workflows/optimizer-nightly.yml) publishes
+eight ranges of 256 seeds for the UTC day and separately runs the fixed
+regressions. Run it manually first. Verify every job finishes within 30
+minutes before setting the repository variable `ZLLVM_NIGHTLY_QUALIFIED`
+to `true`. If a range is too slow, halve `RANGE_SIZE` and requalify. The
+matrix partitions the same 2,048 seeds down to eight seeds per job.
+
+To replay one range, append `--report NEW.ndjson` after the seed and count.
+The path must be unused. The journal records starts and outcomes in order.
+Only generated programs count. Use `zig run tools/internal_nightly.zig -- one SEED COUNT NEW.ndjson`
+to check a range, `matrix DAY COUNT` to recover the assignments and
+`check DAY COUNT reports/*/*.ndjson` to check the downloaded reports
+from a single attempt. Use the day number printed by the planning job.
+The checker rejects partial, failed, duplicated or unexpected rows and
+reports repeated IR separately. A failing generated input and its verified
+reduction are saved alongside the report under the run root.
 
 ## Current generated inputs
 

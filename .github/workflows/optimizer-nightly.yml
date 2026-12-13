@@ -1,0 +1,114 @@
+name: Optimizer nightly
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+
+env:
+  RANGE_SIZE: '256'
+
+jobs:
+  plan:
+    # First use a manual run to qualify the job size on hosted runners.
+    if: github.event_name == 'workflow_dispatch' || vars.ZLLVM_NIGHTLY_QUALIFIED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      day: ${{ steps.ranges.outputs.day }}
+      matrix: ${{ steps.ranges.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-zig
+      - name: Publish disjoint seed ranges
+        id: ranges
+        shell: bash
+        run: |
+          set -euo pipefail
+          day=$(( $(date -u +%s) / 86400 ))
+          matrix="$(zig run tools/internal_nightly.zig -- matrix "$day" "$RANGE_SIZE")"
+          printf 'day=%s\nmatrix=%s\n' "$day" "$matrix" | tee -a "$GITHUB_OUTPUT"
+
+  fixed:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-zig
+      - name: Replay integer and floating-point regressions
+        run: zig build test-optimizer-internal test-optimizer-native test-floating-internal -j2
+
+  generate:
+    needs: plan
+    name: ${{ matrix.count }} seeds from ${{ matrix.seed }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-zig
+      - name: Execute generated programs and replay controls
+        shell: bash
+        env:
+          SEED: ${{ matrix.seed }}
+          COUNT: ${{ matrix.count }}
+          REPORT: ${{ runner.temp }}/reports/${{ matrix.index }}.ndjson
+          ZLLVM_RUN_ROOT: ${{ runner.temp }}/reports
+          ZLLVM_TEMP_ROOT: ${{ runner.temp }}/scratch
+        run: |
+          set -euo pipefail
+          mkdir "$ZLLVM_RUN_ROOT" "$ZLLVM_TEMP_ROOT" "$RUNNER_TEMP/internal-bin"
+          ln -s /usr/bin/env "$RUNNER_TEMP/internal-bin/env"
+          export PATH="$RUNNER_TEMP/zig:$RUNNER_TEMP/internal-bin"
+          zig build test-generated-internal -j2 -- --seed "$SEED" --count "$COUNT" --report "$REPORT" \
+            2>&1 | /usr/bin/tee "$ZLLVM_RUN_ROOT/generated.log"
+          zig run tools/internal_nightly.zig -- one "$SEED" "$COUNT" "$REPORT"
+      - name: Preserve complete or partial results and failure inputs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: optimizer-${{ github.run_attempt }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: error
+          retention-days: 14
+
+  coverage:
+    needs: [plan, generate, fixed]
+    if: always() && needs.plan.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require successful completion of the plan and every job
+        if: always() && (needs.plan.result != 'success' || needs.generate.result != 'success' || needs.fixed.result != 'success')
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-zig
+      - name: Download reports from this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+          --pattern "optimizer-$GITHUB_RUN_ATTEMPT-*" --dir "$RUNNER_TEMP/reports"
+      - name: Check all 2,048 seeds against the published ranges
+        env:
+          DAY: ${{ needs.plan.outputs.day }}
+        run: >-
+          zig run tools/internal_nightly.zig -- check "$DAY" "$RANGE_SIZE"
+          "$RUNNER_TEMP"/reports/*/*.ndjson

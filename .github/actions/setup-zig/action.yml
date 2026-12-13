@@ -1,0 +1,24 @@
+name: Install pinned Zig
+description: Verify and install the project Zig release on x86-64 Linux
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        zig_version="$(tr -d '\r\n' < .zigversion)"
+        if [[ "$zig_version" != "0.17.0" ]]; then
+          echo "Update the CI archive checksum when changing .zigversion." >&2
+          exit 1
+        fi
+        archive="$RUNNER_TEMP/zig.tar.xz"
+        curl --fail --location --retry 3 --silent --show-error \
+          "https://ziglang.org/download/$zig_version/zig-x86_64-linux-$zig_version.tar.xz" \
+          --output "$archive"
+        printf '%s  %s\n' \
+          '1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026' \
+          "$archive" | sha256sum --check --strict
+        mkdir -p "$RUNNER_TEMP/zig"
+        tar -xJf "$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
+        test "$("$RUNNER_TEMP/zig/zig" version)" = "$zig_version"
+        echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"

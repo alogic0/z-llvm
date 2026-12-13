@@ -30,25 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Install pinned Zig
-        shell: bash
-        run: |
-          set -euo pipefail
-          zig_version="$(tr -d '\r\n' < .zigversion)"
-          if [[ "$zig_version" != "0.17.0" ]]; then
-            echo "Update the CI archive checksum when changing .zigversion." >&2
-            exit 1
-          fi
-          archive="$RUNNER_TEMP/zig.tar.xz"
-          curl --fail --location --retry 3 --silent --show-error \
-            "https://ziglang.org/download/$zig_version/zig-x86_64-linux-$zig_version.tar.xz" \
-            --output "$archive"
-          printf '%s  %s\n' \
-            '1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026' \
-            "$archive" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/zig"
-          tar -xJf "$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
-          test "$("$RUNNER_TEMP/zig/zig" version)" = "$zig_version"
-          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+        uses: ./.github/actions/setup-zig
 
       - name: Build compiler
         run: zig build -Doptimize=${{ matrix.optimize }} -j2
@@ -75,14 +57,15 @@ jobs:
           mkdir "$RUNNER_TEMP/internal-bin"
           ln -s /usr/bin/env "$RUNNER_TEMP/internal-bin/env"
           export PATH="$RUNNER_TEMP/zig:$RUNNER_TEMP/internal-bin"
-          zig build test-internal-unit test-behavioral-internal test-generated-internal -j2 --summary all
+          zig build test-internal-unit test-behavioral-internal test-generated-internal \
+            test-optimizer-internal test-optimizer-native -j2 --summary all
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             zig build test-generated-internal -j2 -- --seed 0x5eed1234 --count 32
           fi
 
-      - name: Check memory and SysV ABI drivers with native Zig and GCC
+      - name: Check floating point, memory and SysV ABI drivers with native Zig and GCC
         if: matrix.optimize == 'Debug'
-        run: zig build test-native-internal -j2 --summary all
+        run: zig build test-floating-internal test-native-internal -j2 --summary all
 
       - name: Package the standalone optimizer
         if: matrix.optimize == 'ReleaseSafe' && github.event_name != 'pull_request'
