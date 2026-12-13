@@ -88,11 +88,29 @@ pub fn legalize(allocator: std.mem.Allocator, function: ir.Function, context: ?*
                     }
                 }
                 if (gep.ptr_addrspace == null and gep.indices.items.len == 1 and
-                    !gep.source_ty.eql(.{ .int = 8 }) and gep.indices.items[0].ty.eql(.{ .int = 64 }) and
+                    !gep.source_ty.eql(.{ .int = 8 }) and
+                    (gep.indices.items[0].ty.eql(.{ .int = 64 }) or gep.indices.items[0].ty.eql(.{ .int = 32 })) and
                     (gep.indices.items[0].value == .int or gep.indices.items[0].value == .named))
                 {
                     if (storage.query(context, gep.source_ty)) |layout| {
-                        const index = gep.indices.items[0].value;
+                        const operand = gep.indices.items[0];
+                        var index = operand.value;
+                        // GEP sign-extends a narrow index to the pointer index
+                        // width before scaling. Only 64-bit layouts reach here.
+                        if (operand.ty.int == 32 and layout.bytes != 0) {
+                            if (index == .int) {
+                                index = .{ .int = @as(i32, @truncate(index.int)) };
+                            } else {
+                                const wide = try forms.temporary(allocator, function, &serial);
+                                try block.instructions.append(allocator, .{ .result = wide, .kind = .{ .cast = .{
+                                    .op = .sext,
+                                    .from_ty = operand.ty,
+                                    .value = index,
+                                    .to_ty = .{ .int = 64 },
+                                } } });
+                                index = .{ .named = wide };
+                            }
+                        }
                         var offset: ir.Value = undefined;
                         if (index == .int) {
                             // GEP index arithmetic wraps at the pointer index width.
