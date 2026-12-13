@@ -2,6 +2,9 @@ name: Optimizer nightly
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/optimizer-nightly.yml]
   schedule:
     - cron: '17 3 * * *'
 
@@ -13,8 +16,8 @@ env:
 
 jobs:
   plan:
-    # First use a manual run to qualify the job size on hosted runners.
-    if: github.event_name == 'workflow_dispatch' || vars.ZLLVM_NIGHTLY_QUALIFIED == 'true'
+    # Qualify workflow changes on hosted runners before enabling the schedule.
+    if: github.event_name != 'schedule' || vars.ZLLVM_NIGHTLY_QUALIFIED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
