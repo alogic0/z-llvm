@@ -39,6 +39,7 @@ const docs = [_][]const u8{
     "docs/roadmap/project_improvement_plan.md",
     "docs/plans/2026-11-09-validation-performance-improvement.md",
     "docs/plans/2026-12-12-independent-compiler-validation.md",
+    "docs/plans/2026-12-12-independent-optimizer-validation.md",
     "docs/differential_testing.md",
     "docs/validation_tiers.md",
     "docs/retention_headroom_policy.md",

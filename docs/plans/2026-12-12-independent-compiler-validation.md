@@ -11,6 +11,8 @@ host Clang. The [Debug CI job](../../.github/workflows/ci.yml) runs the
 integer checks with only Zig and `env` on PATH, then restores the host tools
 for the GCC-backed ABI checks. The weekly job extends the seed range.
 The existing differential gates still decide integration acceptance.
+The [follow-up plan](2026-12-12-independent-optimizer-validation.md) covers
+optimizer regressions, floating-point results and larger generated runs.
 
 ### Comparison on December 12
 
