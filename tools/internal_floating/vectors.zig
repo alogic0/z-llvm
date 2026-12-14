@@ -153,6 +153,53 @@ pub fn frozen(a: std.mem.Allocator) !Vectors {
     return v;
 }
 
+// These rows run separately so the historical and corrected cases consume
+// identical 8,193-row inputs and use identical comparisons.
+pub fn guardEdges(a: std.mem.Allocator) !Vectors {
+    var v = Vectors{ .labels = &.{"compiler_rt.fma.fma"} };
+    const sign: u64 = 1 << 63;
+    const signs = [_]u64{ 0, sign };
+    const one = tiny[2];
+    const factor: u64 = 0x1fe0000000000000; // 2^-513
+    // Spread -1025 overflows the original scale. At -1024 and -1023
+    // the original path must still work. Cross all eight sign choices.
+    for ([_]u64{ factor, factor + (1 << 52), factor + (2 << 52) }) |x| {
+        for (signs) |sz| for (signs) |sy| for (signs) |sx| {
+            try v.row(a, &.{ x | sx, factor | sy, one | sz }, &.{one | sz});
+        };
+    }
+    const half: u64 = 0x3fe0000000000000;
+    const max = D.infinity - 1;
+    try v.row(a, &.{ half, half, max }, &.{max}); // scaled z exactly max
+    try v.row(a, &.{ 0x3fd0000000000000, half, max }, &.{max});
+    try v.row(a, &.{ 1, 1, sign | 1 }, &.{sign | 1}); // subnormal z
+    // At spread -54 a negative product may still change the answer by one step.
+    try v.row(a, &.{ 0xbc98000000000000, 0x3fe8000000000000, one }, &.{one - 1});
+    try v.row(a, &witness64, &.{0xbc90000000000000});
+    for (signs) |zero| {
+        try v.row(a, &.{ zero, one, zero }, &.{zero});
+        try v.row(a, &.{ one, zero, sign | one }, &.{sign | one});
+        try v.row(a, &.{ sign | one, one, zero }, &.{sign | one});
+    }
+    try v.row(a, &.{ D.infinity, one, one }, &.{D.infinity});
+    try v.row(a, &.{ one, sign | D.infinity, one }, &.{sign | D.infinity});
+    try v.row(a, &.{ factor, factor, sign | D.infinity }, &.{sign | D.infinity});
+    v.nan_row = v.expected.items.len;
+    try v.row(a, &.{ factor, factor, nan64 }, &.{nan64});
+    return v;
+}
+
+test "FMA guard finite edge goldens agree with exact rounding" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const edges = try guardEdges(arena.allocator());
+    try std.testing.expectEqual(39, edges.expected.items.len);
+    for (edges.expected.items[0..35], 0..) |expected, i| {
+        const x, const y, const z = edges.arguments.items[i * 3 ..][0..3].*;
+        try std.testing.expectEqual(expected, D.fused(x, y, z));
+    }
+}
+
 // Match the binary64 finite triples from compiler_rt_fma_diff.c. Derive
 // another binary32 stream from the same generator's low words.
 fn seeded(a: std.mem.Allocator, v: *Vectors, frozen_only: bool) !void {

@@ -2,9 +2,6 @@ name: Optimizer nightly
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: [.github/workflows/optimizer-nightly.yml]
   schedule:
     - cron: '17 3 * * *'
 
@@ -16,8 +13,6 @@ env:
 
 jobs:
   plan:
-    # Qualify workflow changes on hosted runners before enabling the schedule.
-    if: github.event_name != 'schedule' || vars.ZLLVM_NIGHTLY_QUALIFIED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -47,7 +42,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-zig
       - name: Replay integer and floating-point regressions
-        run: zig build test-optimizer-internal test-optimizer-native test-floating-internal -j2
+        run: zig build test-optimizer-internal test-optimizer-native test-optimizer-fixtures test-floating-internal -j2
 
   generate:
     needs: plan

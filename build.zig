@@ -165,7 +165,8 @@ pub fn build(b: *std.Build) void {
     internal_units.dependOn(&b.addSystemCommand(&.{ b.graph.zig_exe, "test", "tools/internal_nightly.zig" }).step);
     for ([_]struct { name: []const u8, source: []const u8, description: []const u8 }{
         .{ .name = "test-optimizer-internal", .source = "tools/internal_optimizer.zig", .description = "Interpret integer optimizer regressions and localize pass failures" },
-        .{ .name = "test-optimizer-native", .source = "tools/internal_optimizer_native.zig", .description = "Run native call and store witnesses (--audit --integer-log PATH --floating-log PATH for LLVM 22)" },
+        .{ .name = "test-optimizer-native", .source = "tools/internal_optimizer_native.zig", .description = "Execute the full integer fixture (--audit --integer-log PATH --floating-log PATH for LLVM 22)" },
+        .{ .name = "test-optimizer-fixtures", .source = "tools/internal_optimizer_fixtures.zig", .description = "Check eight optimizer fixtures with GCC harnesses (--audit --independent-log PATH for LLVM 22)" },
         .{ .name = "test-floating-internal", .source = "tools/internal_floating.zig", .description = "Check floating-point objects with GCC drivers and independent answers (--case ID)" },
         .{ .name = "test-behavioral-internal", .source = "tools/run_behavioral_internal.zig", .description = "Compare direct and optimized objects with independent models (--case ID, --audit for Clang 22)" },
         .{ .name = "test-generated-internal", .source = "tools/internal_generated.zig", .description = "Generate, execute and reduce deterministic integer programs (--seed N --count N --report PATH)" },

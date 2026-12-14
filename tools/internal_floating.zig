@@ -13,7 +13,7 @@ const eq = std.mem.eql;
 const local = "tools/internal_floating/";
 const release = [_]S{ "zig-release-safe-accepted", "zig-release-fast-accepted", "zig-release-small-accepted" };
 const pipelines = [_]S{"instcombine,dce"} ++ release;
-const Case = enum { cancellation, extended_fneg, conversions, fma, frozen_fma };
+const Case = enum { cancellation, extended_fneg, conversions, fma, corrected_fma, frozen_fma };
 
 pub fn main(init: std.process.Init) !void {
     var c = try u.Context.init(init);
@@ -114,8 +114,7 @@ const Suite = struct {
         });
         for (std.enums.values(Case)) |case| {
             if (filter != null and filter.? != case) continue;
-            // The historical frozen IR can disagree with mathematical FMA
-            // even under Clang. Keep this challenge explicitly selectable.
+            // Keep the failing historical reproducer explicitly selectable.
             if (case == .frozen_fma and filter == null) continue;
             try c.print("floating-case case={s} replay='zig build test-floating-internal -- --case {s}'\n", .{ @tagName(case), @tagName(case) });
             switch (case) {
@@ -133,15 +132,7 @@ const Suite = struct {
                 },
                 .conversions => try self.examples("conversions", local ++ "conversions.ll", "-DCONVERSIONS", try vectors.conversions(c.a)),
                 .fma => try self.examples("fma", local ++ "fma.ll", "-DFMA_INTRINSICS", try vectors.fma(c.a)),
-                .frozen_fma => {
-                    const frozen = try self.emit("frozen", "test/zig/integrated/compiler_rt_fma.ll", null, &.{"compiler_rt.fma.fma"});
-                    const helpers = try self.emit("helpers", "test/zig/integrated/compiler_rt_fma_helpers.ll", null, &.{
-                        "math.ldexp.ldexp__anon_5959", "compiler_rt.fma.add_and_denorm", "zllvm_fma_proof_ldexp", "zllvm_fma_proof_add_and_denorm",
-                    });
-                    const driver = try self.compile("frozen", local ++ "driver.c", "-DFMA_FROZEN");
-                    const exe = try self.link("frozen", driver, frozen, helpers, false);
-                    try self.check("frozen_fma", "direct", exe, try vectors.frozen(c.a));
-                },
+                .corrected_fma, .frozen_fma => try self.compilerRtFma(case),
             }
         }
         try c.print("summary floating-internal case={s} fallback_functions=0 local_fail=0\n", .{if (filter) |case| @tagName(case) else "default"});
@@ -241,6 +232,33 @@ const Suite = struct {
         }
     }
 
+    fn compilerRtFma(self: Suite, case: Case) !void {
+        const c = self.c;
+        const original = "test/zig/integrated/compiler_rt_fma.ll";
+        const helpers_ir = "test/zig/integrated/compiler_rt_fma_helpers.ll";
+        const corrected = case == .corrected_fma;
+        const id = if (corrected) "corrected" else "frozen";
+        const input = if (corrected) blk: {
+            const derived = try self.file(id, "ll");
+            const bytes = try c.read(original);
+            const digest = try u.digestBytes(c.a, bytes);
+            if (!eq(u8, digest, "5c2b4d16ed8129bfc82ce06cb5d023c16c614f04adb4d1a352b28172fe249122") or
+                !eq(u8, try c.digest(helpers_ir), "d7da6921d9831512e8967496fadbea7d2942de676d451887a9d677e8f358d1c4"))
+                return error.UnexpectedFrozenFmaFixture;
+            try c.write(derived, try guardFma(c.a, bytes));
+            try c.print("floating-derived case=corrected_fma original_sha256={s} guard=spread<-1024\n", .{digest});
+            break :blk derived;
+        } else original;
+        const object = try self.emit(id, input, null, &.{"compiler_rt.fma.fma"});
+        const helpers = try self.emit("helpers", helpers_ir, null, &.{
+            "math.ldexp.ldexp__anon_5959", "compiler_rt.fma.add_and_denorm", "zllvm_fma_proof_ldexp", "zllvm_fma_proof_add_and_denorm",
+        });
+        const driver = try self.compile(id, local ++ "driver.c", "-DFMA_FROZEN");
+        const exe = try self.link(id, driver, object, helpers, false);
+        try self.check(@tagName(case), "direct", exe, try vectors.frozen(c.a));
+        if (corrected) try self.check("corrected_fma_edges", "direct", exe, try vectors.guardEdges(c.a));
+    }
+
     fn check(self: Suite, id: S, pipeline: S, exe: S, values: vectors.Vectors) !void {
         const c = self.c;
         const input = try self.file(id, "words");
@@ -256,6 +274,35 @@ const Suite = struct {
         });
     }
 };
+
+// The frozen body has already handled nonfinite operands and signed zeros.
+// frexp gives |zs| in [0.5, 1). When scaling zs would overflow binary64,
+// |x*y| < 2^(ez-1024), far below half a step on either side of z.
+const spread_test = "  %92 = icmp slt i32 %91, 107\n";
+fn guardFma(a: std.mem.Allocator, ir: S) !S {
+    if (std.mem.count(u8, ir, spread_test) != 1) return error.UnexpectedFmaSpreadTest;
+    const guard =
+        \\  %tiny.product = icmp slt i32 %91, -1024
+        \\  br i1 %tiny.product, label %return.z, label %scale.z
+        \\
+        \\return.z:
+        \\  ret double %2
+        \\
+        \\scale.z:
+        \\
+    ;
+    return std.mem.replaceOwned(u8, a, ir, spread_test, guard ++ spread_test);
+}
+
+test "FMA guard requires exactly one original spread comparison" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.UnexpectedFmaSpreadTest, guardFma(a, ""));
+    try std.testing.expectError(error.UnexpectedFmaSpreadTest, guardFma(a, spread_test ++ spread_test));
+    const guarded = try guardFma(a, "before\n" ++ spread_test ++ "after\n");
+    defer a.free(guarded);
+    try std.testing.expect(std.mem.startsWith(u8, guarded, "before\n  %tiny.product = icmp slt i32 %91, -1024\n"));
+    try std.testing.expect(std.mem.endsWith(u8, guarded, "scale.z:\n" ++ spread_test ++ "after\n"));
+}
 
 test {
     _ = @import("internal_floating/rounding.zig");

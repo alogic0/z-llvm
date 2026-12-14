@@ -5,42 +5,20 @@ const workspace = @import("internal_workspace.zig");
 const u = @import("validation/common.zig");
 const Runner = @import("validation/runner.zig").Runner;
 const fp = @import("internal_floating.zig");
+const cases = @import("internal_optimizer/cases.zig");
 const S = []const u8;
 const integer = "test/opt/inputs/optimizer_correctness.ll";
 const floating = "test/opt/inputs/fast_math_cancellation.ll";
-const pipelines = [_]S{ "original", "early-cse,instcombine,licm,sccp,globalopt", "release-o3" };
+const pipelines = cases.pipeline_names;
 const expected = "ok optimizer correctness: 17 functions\n";
 const Fault = enum { clean, swapped, misdirected };
 
-// The generic CFG selector rejects the unrelated indexed GEP in licm_load.
-// Select two functions from the already optimized module. Preserve their
-// definitions, declarations, attribute groups and storage exactly as printed.
-fn project(a: std.mem.Allocator, source: S) !S {
-    var output: std.ArrayList(u8) = .empty;
-    errdefer output.deinit(a);
-    var lines = std.mem.splitScalar(u8, source, '\n');
-    var copying = false;
-    while (lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, "define ")) {
-            if (copying) return error.UnterminatedFunction;
-            copying = std.mem.startsWith(u8, line, "define i32 @sccp_loop_argument(") or
-                std.mem.startsWith(u8, line, "define i32 @global_indirect_write(");
-        }
-        if (copying or std.mem.startsWith(u8, line, "@escaped_") or
-            std.mem.startsWith(u8, line, "declare i32 @optimizer_observe(") or
-            std.mem.startsWith(u8, line, "attributes "))
-        {
-            try output.appendSlice(a, line);
-            try output.append(a, '\n');
-        }
-        if (std.mem.eql(u8, line, "}")) copying = false;
-    }
-    if (copying) return error.UnterminatedFunction;
-    for ([_]S{ "define i32 @sccp_loop_argument(", "define i32 @global_indirect_write(", "@escaped_pointer =", "@escaped_cell =", "declare i32 @optimizer_observe(" }) |marker| {
-        if (std.mem.count(u8, output.items, marker) != 1) return error.MissingOrDuplicateWitness;
-    }
-    return output.toOwnedSlice(a);
-}
+const functions = blk: {
+    const fields = std.enums.values(@TypeOf(cases.keys[0].function));
+    var names: [fields.len]S = undefined;
+    for (fields, 0..) |field, i| names[i] = @tagName(field);
+    break :blk names;
+};
 
 fn mutate(a: std.mem.Allocator, source: S, fault: Fault) !S {
     if (fault == .clean) return source;
@@ -54,15 +32,19 @@ fn transcript(a: std.mem.Allocator, fault: Fault) !S {
     var text = std.Io.Writer.Allocating.init(a);
     defer text.deinit();
     const out = &text.writer;
-    for (1..5) |n| {
-        try out.print("loop {d} result {d} calls {d}", .{ n, n + 6, n });
-        for (0..n) |i| try out.print(" {d},{d}", .{
-            if (fault == .swapped) @as(usize, 7) else i,
-            if (fault == .swapped) i else @as(usize, 7),
-        });
+    for (cases.keys) |key| {
+        var want = cases.expected(key);
+        if (fault == .swapped) {
+            for (want.calls[0..want.count]) |*pair| std.mem.swap(i32, &pair[0], &pair[1]);
+        }
+        if (fault == .misdirected and key.rebound) {
+            want.result = @import("internal_ir.zig").Value.word(-3);
+            want.escaped_cell = -3;
+            want.memory[0] = 42;
+        }
+        try want.write(out, key);
         try out.writeByte('\n');
     }
-    try out.writeAll(if (fault == .misdirected) "store -3 -3 42 pointer_intact=true\n" else "store 1 1 -3 pointer_intact=true\n");
     return text.toOwnedSlice();
 }
 
@@ -133,7 +115,7 @@ const Suite = struct {
             const obj = try s.file(id, "o");
             const exe = try s.file(id, "witness");
             const altered = try mutate(c.a, source, fault);
-            try c.write(path, if (s.audit) altered else try project(c.a, altered));
+            try c.write(path, altered);
             if (s.audit) {
                 try s.runner.require(&.{ "opt-22", "-passes=verify", "-disable-output", path }, try s.log(id, "verify"), s.env);
                 try s.runner.require(&.{ "clang-22", "-Wno-override-module", "-O0", "-c", path, "-o", obj }, try s.log(id, "clang"), s.env);
@@ -143,9 +125,9 @@ const Suite = struct {
             } else {
                 const owners = try s.log(id, "owners.tsv");
                 try s.runner.requireOutput(&.{ s.compiler, "--generic-cfg-selector", "--emit=obj", "--target=x86_64-unknown-linux-gnu", try c.fmt("--selection-owner-output={s}", .{owners}), path }, try s.log(id, "emit"), s.env, obj);
-                try @import("validation/native_canaries.zig").owners(c, try c.read(owners), &.{ "sccp_loop_argument", "global_indirect_write" });
+                try @import("validation/native_canaries.zig").owners(c, try c.read(owners), &functions);
             }
-            try s.runner.require(&.{ "zig", "build-exe", "test/internal_optimizer/witness.zig", obj, "-O", "Debug", "-fno-llvm", "-fno-lld", "-fstrip", try c.fmt("-femit-bin={s}", .{exe}) }, try s.log(id, "link"), s.env);
+            try s.runner.require(&.{ "zig", "build-exe", "tools/internal_optimizer_witness.zig", obj, "-O", "Debug", "-fno-llvm", "-fno-lld", "-fstrip", try c.fmt("-femit-bin={s}", .{exe}) }, try s.log(id, "link"), s.env);
             const want = try transcript(c.a, fault);
             try s.runner.observe(exe, &.{}, 0, want, try s.log(id, "run"), s.env);
             try c.print("native-witness pipeline={s} fault={s} source={s} object={s} transcript={s} exit=0\n", .{ pipeline, @tagName(fault), try c.digest(path), try c.digest(obj), try u.digestBytes(c.a, want) });
@@ -191,7 +173,7 @@ const Suite = struct {
     fn run(s: Suite, integer_log: ?S, floating_log: ?S) !void {
         const revision = s.c.env.get("GITHUB_SHA") orelse s.c.env.get("ZLLVM_REVISION") orelse "unrecorded";
         try s.c.print("optimizer-native target=x86_64-linux-gnu revision={s} zig={s} backend={s} zllvm_sha256={s}\n", .{
-            revision, @import("builtin").zig_version_string, if (s.audit) "clang-22-full" else "local-two-function-projection", try s.c.digest(s.compiler),
+            revision, @import("builtin").zig_version_string, if (s.audit) "clang-22-full" else "local-full", try s.c.digest(s.compiler),
         });
         for (pipelines) |pipeline| try s.witnesses(try s.candidate("optimizer", integer, pipeline, integer_log), pipeline);
         if (floating_log) |evidence| {
@@ -199,7 +181,7 @@ const Suite = struct {
             try s.c.print("floating-audit paired_pipelines=4 observations=20480 controls=16 reference_observations=5120 reference_controls=4\n", .{});
             if (std.mem.indexOf(u8, evidence, "summary floating-internal case=default ") != null) try s.extendedNegation(evidence);
         }
-        try s.c.print("optimizer-native pipelines=3 clean=3 ordered_calls=30 rebound_stores=3 fault_controls=6 audit={} missed_by_original_harness={s}\n", .{ s.audit, if (s.audit) "6" else "unmeasured" });
+        try s.c.print("optimizer-native functions={d} pipelines=3 clean=3 original_invocations={d} ordered_calls=30 rebound_stores=3 fault_controls=6 audit={} missed_by_original_harness={s}\n", .{ functions.len, cases.original_count * pipelines.len, s.audit, if (s.audit) "6" else "unmeasured" });
     }
 };
 

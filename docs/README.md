@@ -21,6 +21,7 @@
 
 - [Next steps](next_steps.md) gives the current proposal, baseline and acceptance criteria.
 - [Finding compiler bugs without Clang 22](plans/2026-12-12-independent-compiler-validation.md) records the first independent suites, their qualification and the remaining external checks.
-- [Independent optimizer tests and nightly bug discovery](plans/2026-12-12-independent-optimizer-validation.md) records the full-width checks, floating-point findings, seed coverage and hosted qualification still needed.
+- [Independent optimizer tests and nightly bug discovery](plans/2026-12-12-independent-optimizer-validation.md) records the full-width checks, floating-point findings and seed coverage.
+- [Optimizer validation follow-up](plans/2026-12-13-independent-optimizer-followup.md) covers the [FMA diagnosis](evidence/frozen_fma_20261213.md), compiler fixes, fixture coverage and hosted nightly qualification.
 - [Release qualification](evidence/llvm_free_self_rebuild_20261119.md) records how the installed compiler rebuilt itself and what passed. The [package manifest](evidence/artifacts/zig-z_llvm-releasefast-x86_64-linux-gnu-20261119.json) identifies the reviewed archive.
 - [Historical roadmaps](roadmap/historical/README.md) connects completed milestones to their plans, results and original design notes.

@@ -63,9 +63,11 @@ jobs:
             zig build test-generated-internal -j2 -- --seed 0x5eed1234 --count 32
           fi
 
-      - name: Check floating point, memory and SysV ABI drivers with native Zig and GCC
+      - name: Check optimizer fixtures, floating point, memory and SysV ABI with GCC and system libm
         if: matrix.optimize == 'Debug'
-        run: zig build test-floating-internal test-native-internal -j2 --summary all
+        run: |
+          zig build test-optimizer-fixtures test-floating-internal test-native-internal -j2 --summary all
+          zig test tools/internal_floating_review.zig -lc
 
       - name: Package the standalone optimizer
         if: matrix.optimize == 'ReleaseSafe' && github.event_name != 'pull_request'

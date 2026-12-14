@@ -19,7 +19,7 @@ fresh/cached infrastructure pair remains separate evidence.
 | Runner | Local path | Independent reference and boundary |
 | --- | --- | --- |
 | `zig build compare-opt` | Named optimizer fixture/pass pairs. | Normalized LLVM `opt-22` output for equivalent rows; local golden output for explicitly conservative/preservation rows. |
-| `zig build optimizer-correctness` | 16 regression functions after the focused optimizer pipeline and `release-o3`. | LLVM 22 reference execution plus explicit expected values. Transformed IR passes LLVM verification and is compiled by clang at `-O0`; this isolates optimizer behavior from local codegen. |
+| `zig build optimizer-correctness` | 11 fixtures, including 17 integer functions checked after the focused optimizer pipeline and `release-o3`. | LLVM 22 reference execution plus explicit expected values. LLVM verifies the transformed IR and Clang compiles it at `-O0` to isolate optimizer behavior from local codegen. |
 | `zig build behavioral-diff` | Local object emission from unoptimized LLVM IR; every function must have composed selector ownership. | LLVM objects from the same source with independent optimization, linked with the same harness. Reference/harness modes do not select local optimizer passes. |
 | `zig build generated-scalar-diff` | Six scalar identity comparisons, two rejection cases, optional execution smoke, then the behavioral suite. | `opt-22`, optional `lli-22`, and the behavioral suite's independent LLVM reference. |
 | `zig build real-program -- --output-root=local-state/validations/<new-run>` | An unchanged, hash-pinned upstream Zig program through local preopt optimization and object emission in three release modes. | The pinned Zig LLVM route, exact stdout, stderr and exit status. IR construction, the system linker/CRT and libc remain external dependencies. A failed stage earns no execution credit. |
@@ -29,15 +29,17 @@ fresh/cached infrastructure pair remains separate evidence.
 
 Use `zig build test-internal -j2` on Linux x86-64. The controller checks
 answers outside the program under test. Unit, generated, behavioral and
-integer optimizer checks run with Zig 0.17.0 and `env` on PATH. The floating
-and native ABI suites also need GCC, GNU binutils, development headers,
-libm and libc for C and assembly drivers. Both reject Clang posing as GCC.
+integer optimizer checks run with Zig 0.17.0 and `env` on PATH. The additional
+optimizer fixtures, floating-point and native ABI suites also need GCC,
+GNU binutils, development headers, libm and libc for C and assembly drivers.
+They reject Clang posing as GCC.
 
 | Command | What a passing run establishes |
 | --- | --- |
 | `zig build test-internal-unit` | Boundary answers, exhaustive four-bit arithmetic, invalid SSA and memory, resource limits, replay, transcript and reduction checks. |
 | `zig build test-optimizer-internal` | The original module and two optimized versions agree on all 34 original invocations per version. The interpreter checks nine folds, full-width results, calls and memory, six extra checks, 19 fault controls and a pass-prefix diagnostic. |
-| `zig build test-optimizer-native` | Native Zig callers check ordered arguments and a rebound global pointer in the two relevant functions extracted after each transformation. The local selector cannot yet emit the entire module because of the indexed load in `licm_load`. |
+| `zig build test-optimizer-native` | A Zig caller runs all 17 functions before and after both transformations. It checks full-width results, ordered arguments, memory and a rebound global pointer, including six altered modules. |
+| `zig build test-optimizer-fixtures` | The unchanged GCC harnesses run eight additional fixtures. The [coverage table](plans/2026-12-13-independent-optimizer-followup.md#fixture-coverage) separates 16 direct programs from 19 using temporary IR adaptations. Both routes check eight injected faults. |
 | `zig build test-floating-internal` | Four cancellation pipelines each pass 5,120 harness observations, 20 extra observations and four exact fault diagnostics. Three accepted release pipelines check extended negation, conversions, fused and separately rounded results. |
 | `zig build test-behavioral-internal` | All eight cases agree with independent models and the [bounded interpreter](ir/README.md#independent-integer-interpreter) before and after `release-o3`. Direct and optimized objects each run 6,528 original inputs and six extra witnesses across three harness modes. |
 | `zig build test-generated-internal` | Eight seeded programs and two historical rejections each execute 48 input pairs per route. Five more direct calls check the captured Zig alias. The C inventory and injected scalable vector must fail at their recorded stages. |
@@ -115,15 +117,17 @@ tracks remaining external comparisons and the qualification boundary.
 
 For weekly comparison on an integration host, save each independent run's
 stdout separately. The following commands use the managed evidence root.
-The last command requires Clang and `opt` 22. It rejects incomplete logs,
+The two audits require Clang and `opt` 22. They reject incomplete logs,
 duplicate entries and changed input or optimized IR digests.
 
 ```sh
 set -e
 zig build test-optimizer-internal > "$ZLLVM_RUN_ROOT/integer.log"
 zig build test-floating-internal > "$ZLLVM_RUN_ROOT/floating.log"
+zig build test-optimizer-fixtures > "$ZLLVM_RUN_ROOT/fixtures.log"
 zig build test-optimizer-native -- --audit \
   --integer-log "$ZLLVM_RUN_ROOT/integer.log" --floating-log "$ZLLVM_RUN_ROOT/floating.log"
+zig build test-optimizer-fixtures -- --audit --independent-log "$ZLLVM_RUN_ROOT/fixtures.log"
 ```
 
 The audit runs the unchanged C harness and the additional Zig caller on
@@ -133,22 +137,29 @@ The caller must observe the exact wrong arguments and memory. The floating
 audit repeats the four cancellation pipelines, three extended negation
 pipelines and original Clang references, including all cancellation fault
 controls. Supply a `--case cancellation` log to pair just that floating
-fixture. Keep `zig build optimizer-correctness`
+fixture. The fixture audit pairs the original candidate and any derived
+local IR by digest. Clang compiles the unadapted candidate and the same C
+harness. To attribute both runs to one compiler build, compare the provider
+digests in the two `fixture-run` headers separately. Keep `zig build optimizer-correctness`
 for the complete external suite.
 
 Select a floating family with `-- --case cancellation`, `extended_fneg`,
-`conversions` or `fma`. The separate challenge
+`conversions`, `fma` or `corrected_fma`. The separate challenge
 `zig build test-floating-internal -- --case frozen_fma` currently **fails**.
 The frozen compiler-rt module returns NaN for 2⁻⁶⁰⁰ × 2⁻⁶⁰⁰ + 1 with
 both backends. The independent answer is 1. The default intrinsic tests
-include this input. The [plan](plans/2026-12-12-independent-optimizer-validation.md)
-records the investigation and the boundary of this result.
+include this input. The default `corrected_fma` case tests a guarded copy
+on all 8,193 inputs and 39 boundary cases. Run
+`zig test tools/internal_floating_review.zig -lc` on Linux with glibc for
+the independent system libm comparison. See the [diagnosis and replay](evidence/frozen_fma_20261213.md).
 
 The [nightly workflow](../.github/workflows/optimizer-nightly.yml) publishes
 eight ranges of 256 seeds for the UTC day and separately runs the fixed
-regressions. Run it manually first. Verify every job finishes within 30
-minutes before setting the repository variable `ZLLVM_NIGHTLY_QUALIFIED`
-to `true`. If a range is too slow, halve `RANGE_SIZE` and requalify. The
+regressions. It runs daily at 03:17 UTC and supports manual dispatch.
+The [hosted rehearsal](https://github.com/alogic0/z-llvm/actions/runs/49128020107)
+passed all 2,048 seeds with 2,048 distinct IR digests. The longest range took
+about 5 minutes 48 seconds against the 30-minute limit. If a range is too
+slow, halve `RANGE_SIZE` and requalify. The
 matrix partitions the same 2,048 seeds down to eight seeds per job.
 
 To replay one range, append `--report NEW.ndjson` after the seed and count.

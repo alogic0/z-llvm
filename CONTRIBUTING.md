@@ -37,7 +37,9 @@ zig build test-generated-internal -- --seed 0x5eed1234 --count 1
 Add `--audit` after the argument separator on the behavioral command to
 compare with Clang 22. The audit requires that compiler and fails if it is
 missing. Keep the existing integration checks for changes that require them.
-For floating point, use `zig build test-floating-internal` with GCC.
+With GCC, run `zig build test-floating-internal test-optimizer-fixtures -j2`
+for floating point and the eight other optimizer fixtures. The nightly
+workflow also runs 2,048 rotated seeds at 03:17 UTC.
 The [optimizer audit and nightly instructions](docs/differential_testing.md#optimizer-audit-and-nightly-runs)
 cover paired Clang comparisons, failure replay and seed accounting.
 

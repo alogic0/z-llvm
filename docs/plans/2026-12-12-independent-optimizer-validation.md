@@ -24,10 +24,10 @@ contract. Use the existing validation tiers for any compiler fix.
   It reports 4,294,967,297 for the bit-32 fault where the historical
   truncation reported 1. The injected first change appears after
   `instcombine` with the preceding good result after `early-cse`.
-- **Native scope.** The selector rejects the indexed GEP in `licm_load`
-  on all three versions. The local caller therefore runs the two witness
-  definitions extracted after optimization with their storage and attributes.
-  The Clang 22 audit runs the full modules. It checks matching input and
+- **Native scope.** The first cycle extracted two witness functions because
+  the selector rejected the indexed GEP in `licm_load`. The
+  [follow-up](2026-12-13-independent-optimizer-followup.md) enables the
+  full module on both routes. The Clang 22 audit checks matching input and
   transformed IR digests, and shows that the original C harness misses
   all six swapped-argument and redirected-store faults.
 - **Floating point.** Four cancellation pipelines pass 20,480 observations,
@@ -40,9 +40,8 @@ contract. Use the existing validation tiers for any compiler fix.
   For 2⁻⁶⁰⁰ × 2⁻⁶⁰⁰ + 1, the exact product 2⁻¹²⁰⁰ lies below half an
   ulp at 1. The rounded result is `3ff0000000000000`. All four combinations
   of Clang and local main and helper objects returned `fff8000000000001`.
-  The intrinsic tests pass the example. The discrepancy is still open
-  in the frozen program. Keep its original differential test unchanged
-  and the failing mathematical challenge explicit.
+  The intrinsic tests pass the example. The [diagnosis and guarded replay](../evidence/frozen_fma_20261213.md)
+  explain the overflow and preserve the original failing challenge.
 - **Generator.** A local 256-seed run from `0xffffff80` crossed zero in
   232.527 seconds with 256 distinct IR digests, 32 programs per family
   and no failures. The final workspace scan measured 123,346,944 allocated
@@ -63,8 +62,8 @@ compilers or LLVM utilities. It passed the Zig-only checks and weekly
 32-seed range. The GCC-backed checks and Clang audit run on the integration
 host separately. The host passed 2,598 unit tests, 81 structural tests,
 60 mandatory ABI comparisons and the existing 11-fixture optimizer suite.
-The [nightly workflow](../../.github/workflows/optimizer-nightly.yml)
-requires a manual hosted timing run before enabling its schedule.
+The [hosted qualification](https://github.com/alogic0/z-llvm/actions/runs/49128020107)
+passed all 11 jobs before enabling the [nightly schedule](../../.github/workflows/optimizer-nightly.yml).
 
 ## First change
 
@@ -188,7 +187,7 @@ existing FMA checks.
 - [x] Target 2,048 seeds per night in eight disjoint runs of 256. Publish
   each run's starting seed and count before launch. Rotate ranges
   deterministically modulo 2³².
-- [ ] Measure each hosted job against the 30-minute CI
+- [x] Measure each hosted job against the 30-minute CI
   budget before scheduling. Split slow jobs while preserving the planned
   seed set and the 256-seed limit per command.
 - [x] Count only generated programs toward seed coverage. Report historical

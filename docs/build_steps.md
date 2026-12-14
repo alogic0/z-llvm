@@ -21,8 +21,12 @@ is for. Use `zig build --help` to see the authoritative current list.
 | `zig build` | Build and install the `z_llvm` executable into `zig-out/bin/z_llvm`. |
 | `zig build run -- <args>` | Run `z_llvm` with arguments passed after `--`. |
 | `zig build test-unit` | Run isolated unit tests. Use `-Dtest-filter=NAME` for focused work. |
-| `zig build test-internal` | Run all four [independent checks](differential_testing.md#independent-executable-checks) below on x86-64 Linux. GCC and GNU binutils are required for the ABI drivers. |
+| `zig build test-internal` | Run the [independent checks](differential_testing.md#independent-executable-checks) below on x86-64 Linux. The C and assembly drivers require GCC and GNU binutils. |
 | `zig build test-internal-unit` | Check the integer specifications, bounded interpreter, generator, transcript and ownership controls. |
+| `zig build test-optimizer-internal` | Interpret the 17-function integer module and localize a failure to the first bad pass. |
+| `zig build test-optimizer-native` | Exercise the full integer module and call and memory controls with a Zig caller. |
+| `zig build test-optimizer-fixtures` | Run eight more optimizer fixtures with GCC drivers and check their failure diagnostics. |
+| `zig build test-floating-internal` | Check cancellation, extended negation, conversions and fused arithmetic. See the [FMA replay](evidence/frozen_fma_20261213.md#checks-and-replay) for the historical challenge. |
 | `zig build test-behavioral-internal` | Execute the eight fixed and seeded programs with direct and optimized objects. Select `-- --case nested_calls` or add an explicit Clang 22 comparison with `-- --audit`. |
 | `zig build test-generated-internal` | Replay generated programs, historical cases and pinned IR. Accepts `-- --seed N --count N` for 1 through 256 seeds. |
 | `zig build test-native-internal` | Check the memory and ABI suites. Use `-- --case memcpy --mode ReleaseSafe` for one memory family. Explicit cases `native_registry`, `upstream_programs`, `g2_cat`, `aro_calendar` and `zig_debug_i128` have [separate dependencies and results](differential_testing.md#independent-executable-checks). |

@@ -9,7 +9,8 @@ The [independent checks](../differential_testing.md#independent-executable-check
 are available with `zig build test-internal -j2`. The daily path needs no
 host Clang. The [Debug CI job](../../.github/workflows/ci.yml) runs the
 integer checks with only Zig and `env` on PATH, then restores the host tools
-for the GCC-backed ABI and floating-point checks. The weekly job extends the seed range.
+for the GCC-backed ABI, optimizer fixture and floating-point checks and the
+system libm comparison. The weekly job extends the seed range.
 The existing differential gates still decide integration acceptance.
 The [follow-up plan](2026-12-12-independent-optimizer-validation.md) covers
 optimizer regressions, floating-point results and larger generated runs.
@@ -118,7 +119,7 @@ This comparison covers the backend with a fixed Zig driver.
 | --- | --- |
 | `behavioral-diff`, also called by `generated-scalar-diff` and the integrated executable runner | `clang-22` at `-O3`, `-O2` and `-Oz`, the original 272 inputs and an identical Zig driver on both sides. The scalar comparisons also use `opt-22` and optional `lli-22`. |
 | `memset-diff`, `memcpy-diff`, `byte-loops-diff` | The three original harnesses, direct and release objects, protected storage, bytes, return values and traps. Keep `opt-22` verification and `clang-22` reference binaries during migration. |
-| `optimizer-correctness`, `compilation-contract`, `compare-opt` | Optimizer fixtures still use Clang for original and transformed code, including floating point and serialization. The compilation contract uses a Clang `-O0` control. Exact optimizer output and verifier comparisons use `opt-22`. The [follow-up checks](2026-12-12-independent-optimizer-validation.md) cover all 17 integer functions in one fixture, cancellation and extended negation. |
+| `optimizer-correctness`, `compilation-contract`, `compare-opt` | Optimizer fixtures still use Clang for original and transformed code, including floating point and serialization. The compilation contract uses a Clang `-O0` control. Exact optimizer output and verifier comparisons use `opt-22`. The [follow-up checks](2026-12-13-independent-optimizer-followup.md) cover all 11 fixtures, with test-only IR adaptations in four. |
 | `abi-differential`, `execution-breadth-controls`, FMA canary | The ten-function cohort requires patched stage4, `zig cc`, the host linker and LLVM 22 nm, objdump and readelf. Keep substitution, clobber, write, timeout, panic and signal controls. Compiler-core controls still compile deliberately wrong IR with Clang. The FMA driver still links with contraction disabled. |
 | `upstream-c-program`, `input-program`, `real-program` and the native registry | Preserve pinned sources and all named modes, byte streams, input sets and statuses. C and JSON-dump use Clang object references, the Zig route uses the stage4 LLVM reference, and the native registry still compares its full population. The optional `upstream_programs` check uses manifest answers for eight programs with the historical frontends. |
 | Fixed baselines and whole-compiler diagnostics | Baselines resolve `clang-22` for `-O3` timing. The whole-compiler driver still needs the Clang `-O2` object and a host C linker. [Preopt workloads](../../tools/validation/preopt_program_workloads.zig) also invoke `/usr/lib/llvm-22/bin/clang` directly at `-O3` or `-Oz`. Restricting PATH alone cannot qualify those checks. |
